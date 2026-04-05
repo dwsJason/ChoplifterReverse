@@ -1,12 +1,12 @@
 MEMORY {
-	LORAM:	start = $0800, size = $1800, file = "CHOP0";
-	HIRAM:	start = $6000, size = $6000, file = "CHOP1";
+	LORAM:	start = $0800, size = $1800, file = "CHOP0", fill = yes, fillval = $00;
+	HIRAM:	start = $6000, size = $6000, file = "CHOP1", fill = yes, fillval = $00;
 }
 
 SEGMENTS {
 	LOCODE:	load = LORAM, type = rw;
 	HICODE:	load = HIRAM, type = rw;
-	
+
 	STARTUP:   load = LORAM, type = ro,  define = yes;
     ONCE:      load = LORAM, type = ro,  optional = yes;
     INIT:      load = LORAM, type = rw,  optional = yes;

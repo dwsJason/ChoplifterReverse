@@ -15,21 +15,30 @@ VOLNAME=CHOPLIFTER
 IMG=DiskImageParts
 PGM=choplifter
 EXECNAME=CHOP.SYSTEM\#FF2000
+PROJECT_DIR ?= $(shell pwd)
 
-all: clean diskimage loader $(PGM) emulate
+all: clean diskimage loader $(PGM)
 
-$(PGM):
+$(PGM): choplifter_sprites.inc
 	@PATH=$(PATH):/usr/local/bin; $(CL65) -C linkerConfig -t apple2 --start-addr $(ADDR) -l$(PGM).lst $(PGM).s
 	$(CAD) ADDFILE $(VOLNAME).po /$(VOLNAME) CHOP0
 	$(CAD) ADDFILE $(VOLNAME).po /$(VOLNAME) CHOP1
 	$(CAD) ADDFILE $(VOLNAME).po /$(VOLNAME) CHOPGFX
 	$(CAD) ADDFILE $(VOLNAME).po /$(VOLNAME) CHOPGFXHI
+	$(CAD) ADDFILE $(VOLNAME).po /$(VOLNAME) CHOPAUX
+	$(CAD) ADDFILE $(VOLNAME).po /$(VOLNAME) CHOPMAIN
+	$(CAD) ADDFILE $(VOLNAME).po /$(VOLNAME) CHOPAXFLIP
+	$(CAD) ADDFILE $(VOLNAME).po /$(VOLNAME) CHOPMXFLIP
+	cp $(VOLNAME).po $(VOLNAME)-DHGR.po
 	rm -f $(PGM).o
 
 diskimage:
 	$(CAD) CREATEVOLUME $(VOLNAME).po $(VOLNAME) 143KB
 	$(CAD) ADDFILE $(VOLNAME).po /$(VOLNAME) $(IMG)/PRODOS/PRODOS#FF0000
 	
+sprites:
+	python3 tools/convert_sprites.py
+
 clean:
 	rm -f $(PGM)
 	rm -f $(PGM).o

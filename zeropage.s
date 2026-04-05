@@ -136,6 +136,7 @@ ZP_IMAGE_H				= $8F		; Height of current rendering image, in pixels
 
 ZP_DRAWSCRATCH0			= $90		; Used as a scratch in various drawing routines
 ZP_DRAWSCRATCH1			= $91		; Used as a scratch in various drawing routines
+ZP_DRAWSCRATCH2			= $92		; Used as a scratch in blitImage/blitImageFlip sprite column save
 ZP_DRAWEND				= $93		; Used as end point for rendering rows or bytes in various routines
 ZP_BITSCRATCH			= $94		; Scratch value for bit masks in rendering routines
 ZP_PARAM_PTR_L 			= $95		; Pointer to inline params (low byte)
@@ -168,16 +169,16 @@ ZP_IMAGE_W_BYTES 		= $B1		; Width of current animating image, in bytes
 ZP_SPRITE_TILT_OFFSET	= $B2		; Offset amount for rendering tilted sprites
 ZP_SPRITE_TILT_SIGN		= $B3		; Offset direction for rendering tilted sprites. $ff or $01
 
-ZP_UNUSEDB4				= $B4		; Curiously this is initialized to $00 but then never used in the game
-ZP_UNUSEDB5				= $B5		; Curiously this is initialized to $00 but then never used in the game
-ZP_UNUSEDB6				= $B6		; A scratch value only used in dead code (an abandoned attempt to calculated sprite tilt)
-ZP_UNUSEDB7				= $B7		; A scratch value only used in dead code (an abandoned attempt to calculated sprite tilt)
-ZP_UNUSEDB8				= $B8		; A scratch value only used in dead code (an abandoned attempt to calculated sprite tilt)
+ZP_DHGR_ROW_L			= $B4		; DHGR row pointer low byte (repurposed from ZP_UNUSEDB4)
+ZP_DHGR_ROW_H			= $B5		; DHGR row pointer high byte (repurposed from ZP_UNUSEDB5)
+ZP_FILL_BYTE			= $B6		; fill value for screenFill / stripe test (repurposed from ZP_UNUSEDB6)
+ZP_STRIPE_IDX			= $B7		; outer stripe counter (0..11) for stripeTest (repurposed from ZP_UNUSEDB7)
+ZP_STRIPE_FILL			= $B8		; stripe fill byte temp for stripeTest (repurposed from ZP_UNUSEDB8)
 
 ZP_SPRITE_TILT			= $B9		; Sets tilt of rendered sprites $00 = left tilt, $ff = right tilt
 
-ZP_UNUSEDBA				= $BA		; A tilt parameter for sprite rendering that ended up being unused in the end
-ZP_REGISTER				= $BB		; A scratch value used to save and restore random registers in a couple of places
+ZP_AUX_SPRITE_PTR_L		= $BA		; DHGR aux sprite pixel data pointer (low byte)
+ZP_AUX_SPRITE_PTR_H		= $BB		; DHGR aux sprite pixel data pointer (high byte)
 
 ZP_CURRTILT_OFFSET		= $BC		; Current offset during tilted sprite rendering
 ZP_RENDER_CURR_Y		= $BD		; Current Y-position while rendering (bottom relative)
@@ -195,3 +196,8 @@ ZP_SCREENTOP			= $C5		; Y value of the top of the scroll window. Always $c0 now,
 ZP_SCREENBOTTOM			= $C6		; Y value of the bottom of the scroll window. Always $00 now, but the game likely had vertical scrolling at one point
 ZP_LOCALSCROLL_L		= $C7		; A pointer to a scroll position used indirectly for some rendering (low byte). Always points to ZP_SCROLLPOS anyway.
 ZP_LOCALSCROLL_H		= $C8		; A pointer to a scroll position used indirectly for some rendering (high byte). Always points to ZP_SCROLLPOS anyway.
+
+ZP_MAIN_SPRITE_PTR_L	= $C9		; Story 8: MAIN sprite pixel data pointer (low byte)
+ZP_MAIN_SPRITE_PTR_H	= $CA		; Story 8: MAIN sprite pixel data pointer (high byte)
+
+ZP_BLIT_MODE			= $CB		; Bug 6: write mode for blitImage. $00=STA (normal), $01=ORA (explosion write), $02=EOR (explosion erase)

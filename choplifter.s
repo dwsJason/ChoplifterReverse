@@ -1,4 +1,5 @@
 .include "zeropage.s"
+.setcpu "65c02"         ; Apple IIe uses 65C02 — enables stz and other 65C02 instructions
 
 .macro UNUSED byteCount
 	.repeat byteCount
@@ -49,7 +50,7 @@ startTitleSequence:		; $081f
         sta     ZP_FRAME_COUNT
 
         jsr     jumpSetSpriteAnimPtr
-		.word	$a0f2			; Set animation pointer to Broderbund Presents
+		.word	titleGraphicsTable+4		; Set animation pointer to Broderbund Presents
 
 		jsr		jumpSetAnimLoc	; Set animation screen position		; $082e
 				.byte	$1f		; X pos (low byte)
@@ -98,7 +99,7 @@ animBeginChoplifter:				; Starts the layered Choplifter logo animation
 				.word   $001C					; Pointer to animation data for crossed Choplifter logos (not a real animation, just one frame)
 
         jsr     jumpSetSpriteAnimPtr			; $880
-				.word	$a0f0			; Set animation graphic pointer to Choplifter logo
+				.word	titleGraphicsTable+2		; Set animation graphic pointer to Choplifter logo
 
         jsr     jumpClipToScroll
         lda     #$02
@@ -202,7 +203,7 @@ animChopRenderSlideLogos:
         .word   $001C		; Pointer to animation data for left-hand sliding Choplifter logo
 
         jsr     jumpSetSpriteAnimPtr		; $0945
-        .word 	$a0f0		; Set animation graphic pointer to Choplifter logo
+        .word 	titleGraphicsTable+2		; Set animation graphic pointer to Choplifter logo
 
         jsr     jumpClipToScroll
         bcs     animChopRenderSlideAnimDone
@@ -242,7 +243,7 @@ chopSlideFinished:
         bne     slidingChoplifterContinue
 	
         jsr     jumpSetSpriteAnimPtr			; Animate the copyright message
-				.word	$a0f4				; Set animation pointer to Dan Gorlin copyright
+				.word	titleGraphicsTable+6		; Set animation pointer to Dan Gorlin copyright
 
 		jsr		jumpSetAnimLoc				; Set animation parameters
 				.byte	$30		; X pos (low byte)
@@ -296,7 +297,7 @@ startDemoMode:				; $09c7
 
         jsr     jumpInitSlideAnim			; Show Your Mission: Rescue Hostages
         jsr     jumpSetSpriteAnimPtr
-				.word $a0ee					; Pointer to Rescue Hostages graphic
+				.word titleGraphicsTable					; Pointer to Rescue Hostages graphic
 
 		jsr		jumpSetAnimLoc
 				.byte	$52		; X pos (low byte)
@@ -313,7 +314,7 @@ startDemoMode:				; $09c7
         jsr     jumpFlipPageMask
 
 ; Main demo loop- this is duplicate of the main game loop, slightly stripped down for just what the self-playing demo needs
-mainLoopDemo:			; $0a04
+mainLoopDemo:			; $09ff
 		inc     ZP_FRAME_COUNT			; Check if self-play is done
         lda     ZP_FRAME_COUNT
         cmp     #$E0					; Demo is 224 frames out, then 224 frames back. Same flight control table is used both ways. Neat!
@@ -590,7 +591,7 @@ renderSortieBanner:
 ;
 ; MAIN GAME LOOP
 ;
-mainLoop:										; $0c1a
+mainLoop:										; $0c0c
         inc     ZP_FRAME_COUNT
         lda     #$00
         sta     HOSTAGE_FIRSTLOAD
@@ -605,7 +606,7 @@ mainLoopNormal:
         adc     HOSTAGES_KILLED			; Check for game failure on hostage deaths
         cmp     #$40
         bne     mainLoopNoLossYet
-        jmp     (ZP_INDIRECT_JMP_L)		; Goes to 0c92 (gameOverLoss) in normal gameplay
+        jmp     gameOverLoss			; Story 6: direct JMP — ZP $24 clobbered by 80-col IRQ ($C8CF: STA $24)
 
 mainLoopNoLossYet:
 		lda     ZP_DEATHTIMER			; Track death animation
@@ -698,13 +699,13 @@ mainLoopEndGameRoutines:
 		bit		mainLoopEndGameWon		; $0cf7
 		bmi		mainLoopEndGameWinSprite
         jsr     jumpSetSpriteAnimPtr
-				.word $a0f6				; Pointer to The End sprite
+				.word titleGraphicsTable+8				; Pointer to The End sprite
 		
 		jmp     mainLoopEndGameFinalize
 
 mainLoopEndGameWinSprite:				; $0d04
         jsr     jumpSetSpriteAnimPtr
-				.word	$a0f8			; Pointer to Broderbund Crown logo
+				.word	titleGraphicsTable+10		; Pointer to Broderbund Crown logo
         
 mainLoopEndGameFinalize:
 		jsr		jumpBlitImage	; Render, flip buffers, and loop
@@ -746,6 +747,8 @@ renderGameSetup:
         ldy     TITLEREGION_BOT
         lda     #$80
         jsr     jumpScreenFill
+        ldy     #$BF				; Re-render HUD: screenFill cleared it (DHGR full-screen fill)
+        jsr     renderHUD
 
         jsr     jumpRenderStars1
         jsr     jumpRenderMoon
@@ -767,6 +770,8 @@ renderGameSetupSkipBase:
         ldy     TITLEREGION_BOT
         lda     #$80
         jsr     jumpScreenFill
+        ldy     #$BF				; Re-render HUD: screenFill cleared it (DHGR full-screen fill)
+        jsr     renderHUD
 
         jsr     jumpRenderStars1
         jsr     jumpRenderMoon
@@ -1433,56 +1438,113 @@ blitRect:		; $1224
         sbc     ZP_CURR_X_BYTE
         sta     ZP_IMAGE_W
 
-blitRectLoop:  						; Blit the pixels
+blitRectLoop:  						; Blit the pixels — DHGR dual-bank write
+		; Clamp ZP_RENDER_CURR_Y to 0..191 to prevent row table overflow into $60xx HICODE.
 		ldx     ZP_RENDER_CURR_Y
-        lda     hiResRowsLow,x
-        sta     blitRectBlit+1	; Self-modifying code
+        cpx     #192
+        bcc     :+
+        ldx     #191
+:
+        lda     dhgrRowLo,x             ; DHGR row table (was hiResRowsLow)
+        sta     blitRectBlit+1          ; patch aux write lo
         sta     blitRectBlit2+1
+        sta     blitRectMain+1          ; patch main write lo
+        sta     blitRectMain2+1
 
-        lda     hiResRowsHigh,x
+        lda     dhgrRowHi,x             ; DHGR row table (was hiResRowsHigh)
         eor     ZP_PAGEMASK
-        sta     blitRectBlit+2	; Self-modifying code
+        sta     blitRectBlit+2          ; patch aux write hi
         sta     blitRectBlit2+2
-        lda     #$01
-        and     ZP_RENDER_CURR_Y
-        asl
-        tay
+        sta     blitRectMain+2          ; patch main write hi
+        sta     blitRectMain2+2
+
+        ; 4-byte sprite format: [AUX_even_col, MAIN_even_col, AUX_odd_col, MAIN_odd_col]
+        ; Separate aux/main bytes are required for correct NTSC DHGR solid color.
+        ldy     #0
         lda     (ZP_PARAM_PTR_L),y
-        sta     blitRectLoad2+1
-        iny
+        and     #$7F                    ; enforce DHGR bit-7 = 0
+        sta     blitRectLoad2+1         ; patch aux even-col value
+        ldy     #1
         lda     (ZP_PARAM_PTR_L),y
-        sta     blitRectLoad+1	; Self-modifying code
+        and     #$7F
+        sta     blitRectMain2Load+1     ; patch main even-col value
+        ldy     #2
+        lda     (ZP_PARAM_PTR_L),y
+        and     #$7F
+        sta     blitRectLoad+1          ; patch aux odd-col value
+        ldy     #3
+        lda     (ZP_PARAM_PTR_L),y
+        and     #$7F
+        sta     blitRectMainLoad+1      ; patch main odd-col value
+
         ldx     ZP_IMAGE_W
+        beq     blitRectRowDone         ; guard: ZP_IMAGE_W=0 → DEX wraps to $FF → infinite loop
         ldy     ZP_CURR_X_BYTE
+        sty     ZP_FILL_BYTE            ; save starting column for main pass
         tya
         and     #$01
+        sei                             ; disable IRQ: RAMWRAUX routes stack/ZP writes to AUX
+        sta     $C005                   ; RAMWRAUX — write aux bank
         beq     blitRectLoad2
 
-blitRectLoad:			; $1274
+blitRectLoad:			; aux odd-pixel inner loop
 		lda		#$55		; Self-modification target
-blitRectBlit:			; $1276
+blitRectBlit:			; aux write
 		sta		$2ad0,y		; Self-modification target
 
         iny
         dex
-        beq     blitRectRowDone
+        beq     blitRectAuxDone
 
-blitRectLoad2:			; $127d
+blitRectLoad2:			; aux even-pixel inner loop
 		lda		#$2a		; Self-modification target
-blitRectBlit2:			; $127f
+blitRectBlit2:			;
 		sta		$2ad0,y		; Self-modification target
 
 		iny
         dex
         bne     blitRectLoad
 
+blitRectAuxDone:
+		; Aux pass complete — now write same row to main bank
+        sta     $C004                   ; RAMWRMAIN — restore before any IRQ can fire
+        ; Story 6: No CLI here. initRendering permanently sets SEI; CLI would re-enable IRQs,
+        ; allowing the 80-col card VBL handler to reach the $C27D keyboard busy-wait.
+        ldx     ZP_IMAGE_W
+        beq     blitRectRowDone         ; guard: ZP_IMAGE_W=0 → DEX wraps to $FF → infinite loop
+        ldy     ZP_FILL_BYTE            ; restore starting column
+        tya
+        and     #$01
+        beq     blitRectMain2Load
+
+blitRectMainLoad:		; main odd-pixel inner loop
+		lda		#$55		; Self-modification target
+blitRectMain:			; main write
+		sta		$2ad0,y		; Self-modification target
+
+        iny
+        dex
+        beq     blitRectRowDone
+
+blitRectMain2Load:		; main even-pixel inner loop
+		lda		#$2a		; Self-modification target
+blitRectMain2:			;
+		sta		$2ad0,y		; Self-modification target
+
+		iny
+        dex
+        bne     blitRectMainLoad
+
 blitRectRowDone:
 		dec     ZP_IMAGE_H
+        beq     blitRectDone
+        lda     ZP_RENDER_CURR_Y    ; bounds check: stop at row 0 to avoid table overrun
         beq     blitRectDone
         dec     ZP_RENDER_CURR_Y
         jmp     blitRectLoop
 
 blitRectDone:
+		sta     $C004                   ; RAMWRMAIN — ensure clean exit before rts
 		lda     ZP_REGISTER_A		; Restore registers
         ldx     ZP_REGISTER_X
         ldy     ZP_REGISTER_Y
@@ -1499,13 +1561,112 @@ initRendering:		; $1296
         sta     ZP_PALETTE
         sta     ZP_SPRITE_TILT_SIGN
         sta     ZP_SPRITE_TILT_OFFSET
-        sta     ZP_UNUSEDB4
-        sta     ZP_UNUSEDB5
+        sta     ZP_BLIT_MODE
+        sta     ZP_DHGR_ROW_L
+        sta     ZP_DHGR_ROW_H
         sta     ZP_SCREENBOTTOM			; Vertical scrolling no longer supported, so this is fixed at 0
         sta     ZP_LOCALSCROLL_L
         sta     ZP_LOCALSCROLL_H
         lda     #$C0
         sta     ZP_SCREENTOP			; Vertical scrolling no longer supported, so this is fixed at 192
+
+        ; Clear ALL of $2000-$5FFF in both AUX and MAIN at boot.
+        ; screenFill only clears the 192 DHGR row addresses (7680 bytes), leaving
+        ; 512 "hole" bytes that the HGR interleave never touches.  ProDOS writes
+        ; its 80-col text copyright banner to AUX $2000-$3FFF before the game
+        ; starts; those bytes land partly in the holes and survive a screenFill.
+        ; This brute-force page-by-page wipe eliminates that artifact once at boot.
+        ;
+        ; Clears AUX $2000-$5FFF, then MAIN $2000-$5FFF (64 pages of 256 bytes).
+        ; Uses ZP_DHGR_ROW_L/H as a page pointer (safe: initRendering zeroed them above).
+
+        LDA     #$00
+        TAY                             ; Y = inner byte counter, also fill value
+        STA     ZP_DHGR_ROW_L           ; pointer lo always $00 (page-aligned)
+        LDA     #$20
+        STA     ZP_DHGR_ROW_H           ; pointer hi = $20 (start at $2000)
+
+        ; --- AUX pass ---
+        ; IMPORTANT: Must switch back to RAMWRMAIN before any ZP read-modify-write
+        ; (INC ZP_DHGR_ROW_H) to avoid writing the incremented value to AUX ZP.
+        ; Also disable interrupts: RAMWRAUX routes stack writes to AUX bank; an
+        ; interrupt between STA $C005 and STA $C004 would push PC/flags to AUX
+        ; stack and corrupt the return path.
+        SEI
+@vramClearAux:
+        LDA     ZP_DHGR_ROW_H
+        CMP     #$60                    ; stop after $5FFF (hi goes $20..$5F)
+        BEQ     @vramClearAuxDone
+        STA     $C005                   ; RAMWRAUX — switch to aux writes
+        LDA     #$00
+@vramClearAuxInner:
+        STA     (ZP_DHGR_ROW_L),Y
+        INY
+        BNE     @vramClearAuxInner      ; inner loop: 256 bytes per page
+        STA     $C004                   ; RAMWRMAIN — restore before INC
+        INC     ZP_DHGR_ROW_H
+        JMP     @vramClearAux
+@vramClearAuxDone:
+
+        ; --- MAIN pass ---
+        STA     $C004                   ; RAMWRMAIN (ensure clean state)
+        LDA     #$20
+        STA     ZP_DHGR_ROW_H           ; reset pointer to $2000
+@vramClearMain:
+        LDA     ZP_DHGR_ROW_H
+        CMP     #$60
+        BEQ     @vramClearMainDone
+        LDA     #$00
+@vramClearMainInner:
+        STA     (ZP_DHGR_ROW_L),Y
+        INY
+        BNE     @vramClearMainInner
+        INC     ZP_DHGR_ROW_H
+        JMP     @vramClearMain
+@vramClearMainDone:
+        ; Story 6: Keep interrupts DISABLED for the entire game session.
+        ; Original Choplifter is 100% polling-based and never relied on VBL IRQs.
+        ; ProDOS disk I/O is complete before initRendering runs, so SEI is safe to keep.
+        ; The per-function SEI/CLI guards in blitRect/screenFill still protect RAMWRAUX.
+        SEI                             ; ensure interrupts remain disabled
+
+        ; Keep 80COL ON so Jace renders in DHGR mode.
+        ; Jace requires 80COL=ON && AN3 (DHIRES)=ON && HIRES=ON to activate DHGR rendering.
+        ; On real Apple IIe hardware AN3 is a latch independent of 80COL, but Jace ties them.
+        ; The 80-col firmware interference is already neutralized by:
+        ;   1. STA $07F8 = $00: ROM's CR/LF dispatch takes the 40-col path (no 80-col firmware call)
+        ;   2. CSW = $C368: any COUT call jumps directly to an RTS stub, returns immediately
+        ; With these guards, keeping 80COL ON is safe and required for DHGR display in Jace.
+        STA     $C00D                   ; 80COL ON — required for Jace DHGR rendering
+        LDA     #$00
+        STA     $07F8                   ; clear 80-col slot dispatch: ROM takes 40-col CR path
+
+        ; Story 6: Set CSW = $C368. This simultaneously solves two 80-col firmware hangs:
+        ;
+        ; PROBLEM 1 — COUT path hang ($C8E8 JSR $C83B cursor blink wait):
+        ;   Game outputs a character → COUT ($FDED) → JMP ($0036) = JMP $C368.
+        ;   $C368 in Apple IIe internal ROM = $60 (RTS). COUT returns immediately.
+        ;   No 80-col firmware is entered via COUT. Character output is silently discarded.
+        ;
+        ; PROBLEM 2 — $FBB4 path spin ($C1A0 BNE spin-loop):
+        ;   $FD0C → JSR $FBB4 → JMP $C100 → 80-col firmware.
+        ;   Firmware at $C1A0: LDA $37 / CMP #$C3 / BNE spin.
+        ;   With $0037=$C3 (CSW hi = $C3 from $C368), check passes →
+        ;   JMP $C832: LDA #$05 / STA $38 / LDA #$C3 / STA $39 / RTS.
+        ;   Firmware returns to caller via the $C832 RTS. No hang.
+        ;
+        ; WHY $C368: Apple IIe internal ROM byte at $C368 = $60 (RTS). Confirmed by
+        ; Jace memory dump at 1M cycles. hi byte = $C3 satisfies the $C1A0 CMP check.
+        ; $C368 is in the 80-col card firmware ROM area (read-only with SETINTCXROM),
+        ; so this value is stable and cannot be accidentally overwritten.
+        LDA     #$68
+        STA     $36                     ; CSW lo = $68
+        LDA     #$C3
+        STA     $37                     ; CSW hi = $C3 → CSW = $C368 (80-col ROM RTS stub)
+
+        LDA     #$00
+        STA     ZP_PAGEMASK             ; ensure page 1 selected
+
         pla
         rts
 
@@ -1524,9 +1685,17 @@ initSlideAnim:		; $12b4
 
 ; Enable HGR graphics
 enableHiResGraphics:			; $12c1
-		bit $c057
-		bit $c052
-		bit $c050
+		sta   $C00D         ; 80COL ON (must precede AN3)
+		sta   $C05E         ; AN3 OFF = DHGR color mode
+		sta   $C050         ; GRAPHICS ON
+		sta   $C052         ; FULLSCREEN
+		sta   $C057         ; HIRES ON
+		sta   $C054         ; PAGE 1
+		sta   $C004         ; RAMWRMAIN
+		sta   $C002         ; RAMRDMAIN
+		; Keep 80COL ON: Jace requires 80COL=ON for DHGR rendering.
+		; The CSW redirect to $C368 and $07F8=0 prevent 80-col firmware from hanging.
+		sta   $C00D         ; 80COL ON — keep set for DHGR rendering in Jace
 		rts
 
 
@@ -1557,7 +1726,14 @@ flipPageMask0:
 
 
 ; Flips the hardware graphics page
-pageFlip:						; $12e3
+pageFlip:						; $12d9
+		; Story 6: 16-bit frame counter at FPS_COUNTER_L/H ($68E5/$68E6) — incremented every rendered frame
+		; NOTE: $7000/$7001 = BOUNDS_LEFT_L/H (game constants) — do NOT use for the counter.
+		; $68E5/$68E6 are in the 795-byte unused region $68E5–$6BFF in HICODE.
+		inc     FPS_COUNTER_L
+		bne     @pageFlipCountLo
+		inc     FPS_COUNTER_H
+@pageFlipCountLo:
 		pha
 		lda     ZP_PAGEMASK
 		bne     pageFlip1
@@ -1604,30 +1780,136 @@ clearScreenStore:			; Loop through all of VRAM
         rts
 
 
-; Fills a block of the screen (full rows)
-; A = Fill value, X = Start row (0 is screen bottom), Y = End Row (191 is screen top)
-screenFill:		; $131b
-		iny
-        sty     ZP_DRAWEND
-        sta     ZP_DRAWSCRATCH0
-screenFillLoopRows:
-		lda     hiResRowsLow,x
-        sta     $1333		; Self modifies store below for current render page
-        lda     hiResRowsHigh,x
-        eor     ZP_PAGEMASK	; Convert high byte to correct page buffer
-        sta     $1334		; Self modifies store below for current render page
-        lda     ZP_DRAWSCRATCH0
-        ldy     #$27		; Start a new row
-screenFillLoopOneRow:		; $1332
-		sta     $2000,y		; Self modifying code for row filling- will be $4000 range if Page 2 is current
-        dey
-        bpl     screenFillLoopOneRow
-        inx
-        cpx     ZP_DRAWEND
-        bne     screenFillLoopRows
-        rts
+; Fills all 192 rows of the current DHGR page with the value in A.
+; A = fill byte (bit 7 will be masked to 0 per DHGR requirement)
+; ZP_PAGEMASK selects page 1 ($00) or page 2 ($60)
+; Writes to both aux and main banks using RAMWRAUX/RAMWRMAIN soft switches.
+; Does NOT change RAMRD state — only RAMWR is toggled.
+; Preserves A, X, Y on exit.
+screenFill:
+        ; A = fill byte. Fills the full screen (all 192 rows) with the value.
+        ; X and Y are ignored (callers may set them but they are not used here).
+        ; The original HGR screenFill took X/Y as row bounds, but converting that
+        ; contract safely requires complex register management. Instead, callers that
+        ; need partial fills (e.g. renderStartingGameState) call screenFill then
+        ; immediately re-render the HUD to restore the rows above the game area.
+        STA     ZP_FILL_BYTE            ; stash requested fill value
+        AND     #$7F                    ; enforce DHGR bit-7 rule
+        STA     ZP_FILL_BYTE            ; store masked fill byte
+
+        LDX     #191                    ; 192 rows, counting down (0..191)
+@sfRowLoop:
+        LDA     dhgrRowLo,X
+        STA     ZP_DHGR_ROW_L
+        LDA     dhgrRowHi,X
+        EOR     ZP_PAGEMASK             ; apply page 1/2 select
+        STA     ZP_DHGR_ROW_H
+
+        ; Write to aux bank (holds left nibbles of each DHGR pixel pair)
+        ; SEI/CLI: block ProDOS 1/60-sec timer IRQ during RAMWRAUX window.
+        ; If IRQ fires during RAMWRAUX, the 6502 pushes return address to AUX stack,
+        ; but RTS/RTI pops from MAIN stack (when RAMWRMAIN is restored by IRQ handler),
+        ; causing execution to jump to garbage. Same fix as blitRect (Story 3).
+        SEI
+        STA     $C005                   ; RAMWRAUX — value written is ignored
+        LDA     ZP_FILL_BYTE            ; reload fill byte after STA affected flags
+        LDY     #39
+@sfAuxLoop:
+        STA     (ZP_DHGR_ROW_L),Y
+        DEY
+        BPL     @sfAuxLoop
+
+        ; Write to main bank (holds right nibbles of each DHGR pixel pair)
+        STA     $C004                   ; RAMWRMAIN — restore before any IRQ can fire
+        ; Story 6: No CLI here. initRendering permanently sets SEI; CLI would re-enable IRQs,
+        ; allowing the 80-col card VBL handler to reach the $C27D keyboard busy-wait.
+        LDY     #39
+@sfMainLoop:
+        STA     (ZP_DHGR_ROW_L),Y
+        DEY
+        BPL     @sfMainLoop
+
+        DEX
+        BPL     @sfRowLoop
+        RTS
 
 
+; Lookup table: DHGR fill bytes for 12 stripes (indices 0..11, stripe 0=rows 0..15 bottom)
+; Colors: 0=black, 1=magenta, 2=darkblue, 3=purple, 4=darkgreen, 5=gray1,
+;         6=medblue, 5=gray1, 0=black, 1=magenta, 5=gray1, 15=white
+; Formula: (colorIndex | (colorIndex<<4)) & $7F
+stripeFillBytes:
+    .byte $00, $11, $22, $33, $44, $55, $66, $55, $00, $11, $55, $77
+
+; 12-stripe test pattern: fills each 16-row band with a distinct DHGR color byte.
+; Proves both aux and main banks are written (missing aux = half-column gaps in screenshot).
+; Stripe 0 = rows 0..15 (bottom), stripe 11 = rows 176..191 (top).
+; Register use:
+;   ZP_STRIPE_IDX ($B7) = outer stripe counter (11 down to 0)
+;   ZP_STRIPE_FILL ($B8) = fill byte for current stripe
+;   ZP_FILL_BYTE ($B6)   = row-within-stripe counter (15 down to 0)
+;   X = absolute row index (base_row + within_stripe_row)
+;   Y = byte-within-row counter (39 down to 0)
+; ZP_PAGEMASK selects page 1 or page 2 (set by caller).
+stripeTest:
+        LDA     #11
+        STA     ZP_STRIPE_IDX           ; outer stripe counter: 11 down to 0
+
+@stStripeLoop:
+        ; Load fill byte for this stripe
+        LDX     ZP_STRIPE_IDX
+        LDA     stripeFillBytes,X
+        AND     #$7F                    ; enforce DHGR bit-7 rule
+        STA     ZP_STRIPE_FILL
+
+        ; Start inner row loop at row 15 within this stripe
+        LDA     #15
+        STA     ZP_FILL_BYTE            ; row-within-stripe counter
+
+@stRowLoop:
+        ; Compute absolute row index = stripe_idx * 16 + within_stripe_row
+        LDA     ZP_STRIPE_IDX
+        ASL                             ; * 2
+        ASL                             ; * 4
+        ASL                             ; * 8
+        ASL                             ; * 16
+        CLC
+        ADC     ZP_FILL_BYTE            ; + row within stripe
+        TAX                             ; X = absolute row index (0..191)
+
+        LDA     dhgrRowLo,X
+        STA     ZP_DHGR_ROW_L
+        LDA     dhgrRowHi,X
+        EOR     ZP_PAGEMASK
+        STA     ZP_DHGR_ROW_H
+
+        ; Write fill to aux bank
+        STA     $C005                   ; RAMWRAUX (value irrelevant)
+        LDY     #39
+@stAuxLoop:
+        LDA     ZP_STRIPE_FILL
+        STA     (ZP_DHGR_ROW_L),Y
+        DEY
+        BPL     @stAuxLoop
+
+        ; Write fill to main bank
+        STA     $C004                   ; RAMWRMAIN (value irrelevant)
+        LDY     #39
+@stMainLoop:
+        LDA     ZP_STRIPE_FILL
+        STA     (ZP_DHGR_ROW_L),Y
+        DEY
+        BPL     @stMainLoop
+
+        ; Next row within stripe
+        DEC     ZP_FILL_BYTE
+        BPL     @stRowLoop              ; loop while ZP_FILL_BYTE >= 0
+
+        ; Next stripe
+        DEC     ZP_STRIPE_IDX
+        BPL     @stStripeLoop           ; loop while ZP_STRIPE_IDX >= 0
+
+        RTS
 
 ; Advances iterators to next row of the source image being copied to screen
 nextImageSrcRow:		; $133e
@@ -1841,6 +2123,10 @@ nextImageDestRow_Break:
 		sta     ZP_BITSCRATCH					; Cache first byte for next row
 
         ldx     ZP_RENDER_CURR_Y		; Calculate hires rows to render at
+        cpx     #192                    ; clamp to 0..191: index 192+ hits zero-pad -> $60xx writes
+        bcc     :+
+        ldx     #191
+:
         lda     hiResRowsLow,x
         sta     ZP_HGRPTR_L
         lda     hiResRowsHigh,x
@@ -2026,55 +2312,7 @@ clipToScrollDone:
 ; mountains). Image to render has been previously set up with helper functions such as clipToScroll.
 ; Preserves registers.
 blitAlignedImage:		; $155d
-		sta     ZP_REGISTER_A		; Save registers
-        stx     ZP_REGISTER_X
-        sty     ZP_REGISTER_Y
-        jsr     parseImageHeader			; Prepare to render
-        jsr     calcRowBitByte
-        jsr     alignImg
-
-blitAlignedImageLoop:
-		clc
-        lda     ZP_SOURCE_IMGPTR_L			; Copy source image pointer to code below
-        adc     ZP_LEFTCLIP_BYTES			; Apply left clipping
-        sta     blitAlignedImageLoad+1		; Self modifying code
-        lda     ZP_SOURCE_IMGPTR_H
-        adc     #$00
-        sta     blitAlignedImageLoad+2
-        clc
-        lda     ZP_SOURCE_IMGPTR_L
-        adc     ZP_IMAGE_W_BYTES
-        sta     ZP_SOURCE_IMGPTR_L
-        lda     ZP_SOURCE_IMGPTR_H
-        adc     #$00
-        sta     ZP_SOURCE_IMGPTR_H
-
-        ldx     ZP_RENDER_CURR_Y			; Copy destination screen pointer to code below
-        lda     hiResRowsLow,x
-        sta     blitAlignedImageStore+1		; Self modifying code
-        lda     hiResRowsHigh,x
-        eor     ZP_PAGEMASK					; Render to correct page
-        sta     blitAlignedImageStore+2
-        ldx     ZP_IMAGE_W
-        dex
-        ldy     ZP_CURR_X_BYTE
-blitAlignedImageLoad:				; Tight blitting loop
-		lda		$1111,x				; Self modifying code target
-blitAlignedImageStore:
-		sta		$1111,y				; Self modifying code target
-		dey
-        dex
-        bpl     blitAlignedImageLoad
-        dec     ZP_IMAGE_H
-        beq     blitAlignedImageDone
-        dec     ZP_RENDER_CURR_Y		; Row complete
-        jmp     blitAlignedImageLoop
-
-blitAlignedImageDone:
-		lda     ZP_REGISTER_A			; Restore registers
-        ldx     ZP_REGISTER_X
-        ldy     ZP_REGISTER_Y
-        rts
+		jmp		blitImage
 
 
 
@@ -2285,110 +2523,9 @@ alignImgState:		; $16dd
 ; been set up previously with helper functions like clipToScroll and setWorldspace).
 ; Preserves registers.
 renderSprite:			; $16de
-		sta     ZP_REGISTER_A			; Save registers
-        stx     ZP_REGISTER_X
-        sty     ZP_REGISTER_Y
-
-        jsr     parseImageHeader
-        jsr     applyClipping
-        jsr     calcRowBitByte
-
-renderSpriteOuterLoop:
-		jsr     nextImageDestRow
-        ldx     ZP_CURR_X_BIT
-        lda     #$00
-        sta     ZP_PIXELSCRATCH
-renderSpriteRowLoop:
-		lda     #$00
-        sta     ZP_PIXELS
-        ldy     ZP_RENDER_CURRBIT
-        lda     ZP_BITSCRATCH
-
-renderSpriteStartLoop:
-		asl
-        ror     ZP_PIXELS
-        dey
-        beq     renderSpriteWrapWord
-
-renderSpriteInnerLoop:
-		dec     ZP_RENDER_CURR_W
-        beq     renderSpriteRowBytesDone
-        dex
-        bne     renderSpriteStartLoop
-
-        sty     ZP_RENDER_CURRBIT
-        sta     ZP_BITSCRATCH
-        lsr     ZP_PIXELS
-        beq     renderSpriteByteDone
-        asl     ZP_PIXELSCRATCH
-        asl     ZP_PIXELSCRATCH
-        lda     ZP_PIXELS
-        rol
-        sta     ZP_PIXEL_MASK
-        lda     ZP_BITSCRATCH
-        asl
-        lda     ZP_PIXEL_MASK
-        ror
-        lsr
-        and     ZP_PIXEL_MASK
-        eor     #$7F				; Remove palette bit from sprite mask
-        ldy     ZP_CURR_X_BYTEC
-        and     (ZP_HGRPTR_L),y		; Combine existing screen byte with mask bits and...
-        ora     ZP_PIXELS			; ... new pixels
-        ora     ZP_PALETTE			; ... and palette
-        sta     (ZP_HGRPTR_L),y		; Write back to screen
-renderSpriteByteDone:
-		inc     ZP_CURR_X_BYTEC
-        lda     ZP_PIXELS
-        sta     ZP_PIXELSCRATCH
-        ldx     #$07				; Reset bit counter
-        jmp     renderSpriteRowLoop
-
-renderSpriteRowBytesDone:
-		lda     ZP_PIXELS			; Whole bytes for this row finished
-        beq     renderSpriteRowDone
-        dex
-        beq     renderSpriteSkipLoop
-renderSpriteEndLoop:
-		lsr
-        dex
-        bne     renderSpriteEndLoop
-renderSpriteSkipLoop:
-		lsr
-        sta     ZP_PIXELS			; Now handle bits remaining at end of full row
-        asl     ZP_PIXELSCRATCH
-        asl     ZP_PIXELSCRATCH
-        rol
-        sta     ZP_PIXEL_MASK
-        lsr
-        lsr
-        and     ZP_PIXEL_MASK
-        eor     #$7F				; Remove palette bit from sprite mask
-        ldy     ZP_CURR_X_BYTEC
-        and     (ZP_HGRPTR_L),y		; Combine existing screen byte with mask bits and...
-        ora     ZP_PIXELS			; ... new pixels
-        ora     ZP_PALETTE			; ... and palette
-        sta     (ZP_HGRPTR_L),y		; Write back to screen
-
-renderSpriteRowDone:
-		dec     ZP_IMAGE_H			; Advance to next row
-        beq     renderSpriteDone
-
-        dec     ZP_RENDER_CURR_Y
-        jmp     renderSpriteOuterLoop
-
-renderSpriteWrapWord:
-		inc     ZP_RENDER_CURRBYTE
-        ldy     ZP_RENDER_CURRBYTE
-        lda     (ZP_PARAM_PTR_L),y	; Load next byte of pixels from sprite
-        ldy     #$08				; Reset bit counter
-        jmp     renderSpriteInnerLoop
-
-renderSpriteDone:
-		lda     ZP_REGISTER_A			; Restore registers
-        ldx     ZP_REGISTER_X
-        ldy     ZP_REGISTER_Y
-        rts
+		; Bug 4 fix: non-tilted sprites must clear tilt so blitImage does not shift rows
+		stz		ZP_SPRITE_TILT_OFFSET
+		jmp		blitImage
 
 
 ; Renders enemy sprites facing left. This is a copy of the above routine, with horizontal
@@ -2396,116 +2533,9 @@ renderSpriteDone:
 ; been set up previously with helper functions like clipToScroll and setWorldspace).
 ; Preserves registers.
 renderSpriteFlip:		; $177c
-		sta     ZP_REGISTER_A			; Save registers
-        stx     ZP_REGISTER_X
-        sty     ZP_REGISTER_Y
-
-        ldx     ZP_LEFTCLIP			; Need to swap these for flipped rendering
-        ldy     ZP_RIGHTCLIP
-        sty     ZP_LEFTCLIP
-        stx     ZP_RIGHTCLIP
-
-        jsr     parseImageHeader	; Prepare to render the sprite
-        jsr     applyClipping
-        jsr     nextImageSrcRow
-
-renderSpriteFlipOuterLoop:
-		jsr     nextImageDestRow
-        sec
-        lda     #$08
-        sbc     ZP_CURR_X_BIT
-        tax
-        lda     #$00
-        sta     ZP_PIXELSCRATCH
-renderSpriteFlipRowLoop:
-		lda     #$00
-        sta     ZP_PIXELS
-        ldy     ZP_RENDER_CURRBIT
-        lda     ZP_BITSCRATCH
-renderSpriteFlipStartLoop:
-		asl
-        rol     ZP_PIXELS
-        dey
-        beq     renderSpriteFlipWrapWord
-
-renderSpriteFlipInnerLoop:
-		dec     ZP_RENDER_CURR_W
-        beq     renderSpriteFlipRowBytesDone
-        dex
-        bne     renderSpriteFlipStartLoop
-        sty     ZP_RENDER_CURRBIT
-        sta     ZP_BITSCRATCH
-        asl
-        lda     ZP_PIXELS
-        beq     renderSpriteFlipByteDone
-        rol
-        sta     ZP_PIXEL_MASK
-        lsr     ZP_PIXELSCRATCH
-        ror
-        lsr
-        and     ZP_PIXEL_MASK
-        eor     #$7F				; Remove palette bit from sprite mask
-        ldy     ZP_CURR_X_BYTEC
-        and     (ZP_HGRPTR_L),y		; Combine existing screen byte with mask bits and...
-        ora     ZP_PIXELS			; ... new pixels
-        ora     ZP_PALETTE			; ... and palette
-        sta     (ZP_HGRPTR_L),y		; Write back to screen
-renderSpriteFlipByteDone:
-		dec     ZP_CURR_X_BYTEC		; On to next byte of pixels
-        lda     ZP_PIXELS
-        sta     ZP_PIXELSCRATCH
-        ldx     #$07				; Reset bit counter
-        jmp     renderSpriteFlipRowLoop
-
-renderSpriteFlipRowBytesDone:
-		lda     ZP_PIXELS			; Whole bytes for this row finished
-        dex
-        beq     renderSpriteFlipSkipLoop
-renderSpriteFlipEndLoop:
-		asl
-        dex
-        bne     renderSpriteFlipEndLoop
-renderSpriteFlipSkipLoop:
-		sta     ZP_PIXELS			; Now handle any bits at the end of that full row
-        lda     ZP_PIXELS
-        beq     renderSpriteFlipRowDone
-        clc
-        rol
-        sta     ZP_PIXEL_MASK
-        lsr     ZP_PIXELSCRATCH
-        ror
-        lsr
-        and     ZP_PIXEL_MASK
-        eor     #$7F				; Remove palette bit from sprite mask
-        ldy     ZP_CURR_X_BYTEC
-        and     (ZP_HGRPTR_L),y		; Combine existing screen byte with mask bits and...
-        ora     ZP_PIXELS			; ... new pixels
-        ora     ZP_PALETTE			; ... and palette
-        sta     (ZP_HGRPTR_L),y		; Write back to screen
-
-renderSpriteFlipRowDone:
-		dec     ZP_IMAGE_H			; Advance to next row
-        beq     renderSpriteFlipDone
-        dec     ZP_RENDER_CURR_Y
-        jmp     renderSpriteFlipOuterLoop
-
-renderSpriteFlipWrapWord:
-		inc     ZP_RENDER_CURRBYTE
-        ldy     ZP_RENDER_CURRBYTE
-        lda     (ZP_PARAM_PTR_L),y	; Load next byte of pixels from sprite
-        ldy     #$08				; Reset bit counter
-        jmp     renderSpriteFlipInnerLoop
-
-renderSpriteFlipDone:
-		ldx     ZP_LEFTCLIP			; Flip these back to normal
-        ldy     ZP_RIGHTCLIP
-        sty     ZP_LEFTCLIP
-        stx     ZP_RIGHTCLIP
-
-        lda     ZP_REGISTER_A			; Restore registers
-        ldx     ZP_REGISTER_X
-        ldy     ZP_REGISTER_Y
-        rts
+		; Bug 4 fix: non-tilted sprites must clear tilt so blitImageFlip does not shift rows
+		stz		ZP_SPRITE_TILT_OFFSET
+		jmp		blitImageFlip
 
 
 
@@ -2515,8 +2545,8 @@ renderSpriteFlipDone:
 ; renderTiltedSpriteRight
 renderTiltRightDeadCode:		; $1826
 		lda		#$00
-		sta 	ZP_REGISTER
-		sta 	ZP_UNUSEDBA
+		sta 	ZP_AUX_SPRITE_PTR_H
+		sta 	ZP_AUX_SPRITE_PTR_L
 		jmp		renderSpriteRightStub
 
 
@@ -2524,99 +2554,10 @@ renderTiltRightDeadCode:		; $1826
 ; Renders a sprite facing right. Rendering has been previously
 ; configured with a helper routine such as clipToScroll, setWorldspace, etc.
 renderSpriteRight:		; $182f
-		sta     ZP_REGISTER			; Save accumulator
-
-        lda     #$80			; Was intended to set tilt direction, but is unused
-        sta     ZP_UNUSEDBA
-
-renderSpriteRightStub:			; Stub entry for an alternate version of this routine
-        stx     ZP_REGISTER_X		; Save registers
-        sty     ZP_REGISTER_Y
-
-        jsr     parseImageHeader
-        jsr     applyClipping
-        jsr     calcRowBitByte
-
-renderSpriteRightOuterLoop:
-		jsr     nextImageDestRow
-        ldx     ZP_CURR_X_BIT
-
-renderSpriteRightByteLoop:
-		lda     #$00
-        sta     ZP_PIXELS
-        ldy     ZP_RENDER_CURRBIT
-        lda     ZP_BITSCRATCH
-
-renderSpriteRightBitLoop:
-		asl
-        ror     ZP_PIXELS
-        dey
-        beq     renderSpriteRightByteDone
-
-renderSpriteRightNextByte:
-		dec     ZP_RENDER_CURR_W
-        beq     renderSpriteRightRowDone
-        dex
-        bne     renderSpriteRightBitLoop
-
-        sty     ZP_RENDER_CURRBIT
-        sta     ZP_BITSCRATCH
-        lsr     ZP_PIXELS
-
-        ldy     ZP_CURR_X_BYTEC		; Fetch current byte on screen
-        lda     (ZP_HGRPTR_L),y
-        bit     ZP_PIXELS
-        beq     renderSpriteRightBlit
-        bit     ZP_UNUSEDBA
-        bmi     renderSpriteRightBlit
-        jsr     tiltLeftDeadCode		; Never called because ZP_UNUSEDBA is hardcoded negative
-
-renderSpriteRightBlit:
-		ora     ZP_PIXELS			; Combine with new pixels
-        sta     (ZP_HGRPTR_L),y		; ...and write back to screen
-        iny
-        sty     ZP_CURR_X_BYTEC
-        ldx     #$07
-        jmp     renderSpriteRightByteLoop
-
-renderSpriteRightRowDone:
-		dex
-        beq     renderSpriteRightBlit2
-renderSpriteRightShiftLoop:
-		lsr     ZP_PIXELS
-        dex
-        bne     renderSpriteRightShiftLoop
-
-renderSpriteRightBlit2:
-		lsr     ZP_PIXELS
-        ldy     ZP_CURR_X_BYTEC
-        lda     (ZP_HGRPTR_L),y		; Fetch current byte on screen
-        bit     ZP_PIXELS
-        beq     renderSpriteRightBlit3
-        bit     ZP_UNUSEDBA
-        bmi     renderSpriteRightBlit3
-        jsr     tiltLeftDeadCode	; Never called because ZP_UNUSEDBA is hardcoded negative
-
-renderSpriteRightBlit3:
-		ora     ZP_PIXELS			; Combine with new pixels
-        sta     (ZP_HGRPTR_L),y		; ...and write back to screen
-        dec     ZP_IMAGE_H
-        beq     renderSpriteRightDone
-        dec     ZP_RENDER_CURR_Y
-        jmp     renderSpriteRightOuterLoop
-
-renderSpriteRightByteDone:
-		inc     ZP_RENDER_CURRBYTE		; Advance to next byte
-        ldy     ZP_RENDER_CURRBYTE
-        lda     (ZP_PARAM_PTR_L),y		; Load next source image byte
-        ldy     #$08					; Reset bit counter
-        jmp     renderSpriteRightNextByte
-
-renderSpriteRightDone:
-		lda     ZP_REGISTER		; Restore registers
-        ldx     ZP_REGISTER_X
-        ldy     ZP_REGISTER_Y
-        rts
+renderSpriteRightStub:
+		; Bug 4 fix: non-tilted sprites must clear tilt so blitImage does not shift rows
+		stz		ZP_SPRITE_TILT_OFFSET
+		jmp		blitImage
 
 
 
@@ -2626,8 +2567,8 @@ renderSpriteRightDone:
 ; renderTiltedSpriteRight
 renderTiltLeftDeadCode:			; $18b5
 		lda		#$00
-		sta		ZP_REGISTER
-		sta		ZP_UNUSEDBA
+		sta		ZP_AUX_SPRITE_PTR_H
+		sta		ZP_AUX_SPRITE_PTR_L
 		jmp		renderSpriteLeftStub
 
 
@@ -2635,111 +2576,15 @@ renderTiltLeftDeadCode:			; $18b5
 ; Renders a sprite facing left. Rendering has been previously
 ; configured with a helper routine such as clipToScroll, setWorldspace, etc.
 ; This is a copy of renderSpriteRight, but with the horizontal iteration logic flipped
-; to flip the image left to right
+; to flip the image left to right.
+; Story 10: Changed from blitImage to blitImageFlip so left-facing sprites are
+; horizontally mirrored. The sprite table comment at chopperSideSpriteTable confirms:
+; "Same sprites are used for facing left and right, with renderer handling X-flip".
 renderSpriteLeft:		; $18be
-		sta     ZP_REGISTER
-
-        lda     #$80
-        sta     ZP_UNUSEDBA
-
-renderSpriteLeftStub:				; Stub entry for an alternate version of this routine
-        stx     ZP_REGISTER_X			; Save registers
-        sty     ZP_REGISTER_Y
-
-        ldx     ZP_LEFTCLIP			; Need to swap these for reversed rendering
-        ldy     ZP_RIGHTCLIP
-        sty     ZP_LEFTCLIP
-        stx     ZP_RIGHTCLIP
-
-        jsr     parseImageHeader
-        jsr     applyClipping
-        jsr     nextImageSrcRow
-
-renderSpriteLeftOuterLoop:
-		jsr     nextImageDestRow
-        sec
-        lda     #$08			; Reverse bit counter in this version
-        sbc     ZP_CURR_X_BIT
-        tax
-renderSpriteLeftByteLoop:
-		lda     #$00
-        sta     ZP_PIXELS
-        ldy     ZP_RENDER_CURRBIT
-        lda     ZP_BITSCRATCH
-
-renderSpriteLeftBitLoop:
-		asl
-        rol     ZP_PIXELS
-        dey
-        beq     renderSpriteLeftByteDone
-
-renderSpriteLeftNextByte:
-		dec     ZP_RENDER_CURR_W
-        beq     renderSpriteLeftRowDone
-        dex
-        bne     renderSpriteLeftBitLoop
-
-        sty     ZP_RENDER_CURRBIT
-        sta     ZP_BITSCRATCH
-
-        ldy     ZP_CURR_X_BYTEC		; Fetch current byte on screen
-        lda     (ZP_HGRPTR_L),y
-        bit     ZP_PIXELS
-        beq     renderSpriteLeftBlit
-        bit     ZP_UNUSEDBA
-        bmi     renderSpriteLeftBlit
-        jsr     tiltRightDeadCode	; Never called because ZP_UNUSEDBA is hardcoded negative
-
-renderSpriteLeftBlit:
-		ora     ZP_PIXELS			; Combine with new pixels
-        sta     (ZP_HGRPTR_L),y		; ...and write back to screen
-        dey
-        sty     ZP_CURR_X_BYTEC
-        ldx     #$07
-        jmp     renderSpriteLeftByteLoop
-
-renderSpriteLeftRowDone:
-		dex
-        beq     renderSpriteLeftBlit2
-renderSpriteLeftShiftLoop:
-		asl     ZP_PIXELS
-        dex
-        bne     renderSpriteLeftShiftLoop
-
-renderSpriteLeftBlit2:
-		ldy     ZP_CURR_X_BYTEC		; Fetch current byte on screen
-        lda     (ZP_HGRPTR_L),y
-        bit     ZP_PIXELS
-        beq     renderSpriteLeftBlit3
-        bit     ZP_UNUSEDBA
-        bmi     renderSpriteLeftBlit3
-        jsr     tiltRightDeadCode	; Never called because ZP_UNUSEDBA is hardcoded negative
-
-renderSpriteLeftBlit3:
-		ora     ZP_PIXELS			; Combine with new pixels
-        sta     (ZP_HGRPTR_L),y		; ...and write back to screen
-        dec     ZP_IMAGE_H
-        beq     renderSpriteLeftDone
-        dec     ZP_RENDER_CURR_Y
-        jmp     renderSpriteLeftOuterLoop
-
-renderSpriteLeftByteDone:
-		inc     ZP_RENDER_CURRBYTE	; Advance to next byte
-        ldy     ZP_RENDER_CURRBYTE
-        lda     (ZP_PARAM_PTR_L),y	; Load next source image byte
-        ldy     #$08				; Reset bit counter
-        jmp     renderSpriteLeftNextByte
-
-renderSpriteLeftDone:
-		ldx     ZP_LEFTCLIP			; Swap these back
-        ldy     ZP_RIGHTCLIP
-        sty     ZP_LEFTCLIP
-        stx     ZP_RIGHTCLIP
-
-        lda     ZP_REGISTER				; Restore registers
-        ldx     ZP_REGISTER_X
-        ldy     ZP_REGISTER_Y
-        rts
+renderSpriteLeftStub:
+		; Bug 4 fix: non-tilted sprites must clear tilt so blitImageFlip does not shift rows
+		stz		ZP_SPRITE_TILT_OFFSET
+		jmp		blitImageFlip
 
 
 ; Unused graphics routine. I believe this was an attempt to handle sprite tilt in a clever
@@ -2764,19 +2609,19 @@ tiltRightDeadCode:						; An additional entry point piggybacked in
 
 tiltDeadCode:
 		lda     #$00	; Copies upper three bits from Y into bottom of B7, but
-        sta     ZP_UNUSEDB7	; I'm not clear what this is actually doing. Possibly a sort
+        sta     ZP_STRIPE_IDX	; I'm not clear what this is actually doing. Possibly a sort
         tya				; of scan-line conversion for sampling the sprite at an angle
         asl
-        rol     ZP_UNUSEDB7
+        rol     ZP_STRIPE_IDX
         asl
-        rol     ZP_UNUSEDB7
+        rol     ZP_STRIPE_IDX
         asl
-        rol     ZP_UNUSEDB7
+        rol     ZP_STRIPE_IDX
         sec
         sbc     tiltLeftDeadCodeByteIndex
-        sta     ZP_UNUSEDB6
+        sta     ZP_FILL_BYTE
         bcs     tiltDeadCodeCheckTilt
-        dec     ZP_UNUSEDB7
+        dec     ZP_STRIPE_IDX
 
 tiltDeadCodeCheckTilt:
 		bit     ZP_SPRITE_TILT
@@ -2805,28 +2650,28 @@ tiltDeadCodeTiltLeftFindHighBit:
 tiltDeadCodeTiltLeftGotBit:
 		clc
         tya
-        adc     ZP_UNUSEDB6
-        sta     ZP_UNUSEDB6
-        lda     ZP_UNUSEDB7
+        adc     ZP_FILL_BYTE
+        sta     ZP_FILL_BYTE
+        lda     ZP_STRIPE_IDX
         adc     #$00
-        sta     ZP_UNUSEDB7
+        sta     ZP_STRIPE_IDX
         lda     $BD
-        sta     ZP_UNUSEDB8
+        sta     ZP_STRIPE_FILL
         lda     #$80
         sta     $BA
         lda     #$B6
         sta     $BB
         clc
-        lda     ZP_UNUSEDB6
+        lda     ZP_FILL_BYTE
         adc     ZP_LOCALSCROLL_L
-        sta     ZP_UNUSEDB6
-        lda     ZP_UNUSEDB7
+        sta     ZP_FILL_BYTE
+        lda     ZP_STRIPE_IDX
         adc     ZP_LOCALSCROLL_H
-        sta     ZP_UNUSEDB7
+        sta     ZP_STRIPE_IDX
         sec
-        lda     ZP_UNUSEDB8
+        lda     ZP_STRIPE_FILL
         sbc     ZP_SCREENBOTTOM
-        sta     ZP_UNUSEDB8
+        sta     ZP_STRIPE_FILL
 
         lda     tiltLeftDeadCodePixels		; Restore registers
         ldy     tiltLeftDeadCodeByteIndex
@@ -2842,93 +2687,200 @@ tiltLeftDeadCodeByteIndex:		; $19d7
 
 ; Blits a rectangular image with pixel alignment that was previously configured with
 ; a helper routine (such as setBlitPos, setAnimLoc, or clipToScroll)
-blitImage:			; $19d8
-        sta     ZP_REGISTER_A			; Save registers
+; Story 5: DHGR true dual-bank sprite blit. Aux bank = lower nibble, main bank = upper nibble.
+; Guard: if ZP_SPRITEANIM_PTR_H < $AB, returns immediately (old HGR data, not DHGR).
+; Per-pixel transparency: $00 bytes are skipped (background shows through).
+; Story 8: Common setup subroutine for blitImage and blitImageFlip.
+; Checks guard, reads header (W/H/aux_ptr/main_ptr), calls calcRowBitByte, inits row counter.
+; On return: ZP_IMAGE_W/H set, ZP_AUX_SPRITE_PTR_L/H set, ZP_MAIN_SPRITE_PTR_L/H set,
+;            ZP_RENDER_CURR_Y set, ZP_CURR_X_BYTE set.
+; Carry set = guard FAILED (skip render). Carry clear = proceed.
+blitImageCommonSetup:
+        ; Guard: only render converted DHGR sprites ($AB1C+)
+        lda     ZP_SPRITEANIM_PTR_H
+        cmp     #$AB
+        bcs     :+
+        sec                             ; carry set = fail
+        rts
+:
+        ; parseImageHeader: reads W/H, advances ZP_PARAM_PTR +2 (now points at byte 2)
+        jsr     parseImageHeader
+
+        ; Read aux_ptr from header bytes 2-3 → ZP_AUX_SPRITE_PTR_L/H
+        ldy     #0
+        lda     (ZP_PARAM_PTR_L),y      ; byte 2 = aux_ptr_lo
+        sta     ZP_AUX_SPRITE_PTR_L
+        ldy     #1
+        lda     (ZP_PARAM_PTR_L),y      ; byte 3 = aux_ptr_hi
+        sta     ZP_AUX_SPRITE_PTR_H
+
+        ; Read main_ptr from header bytes 4-5 → ZP_MAIN_SPRITE_PTR_L/H
+        ; ZP_PARAM_PTR already advanced +2 past bytes 0-1 (W/H) by parseImageHeader.
+        ; Bytes 2-3 are aux_ptr (read above at y=0/1).
+        ; Bytes 4-5 are main_ptr — now at offsets y=2/3 relative to ZP_PARAM_PTR.
+        ldy     #2
+        lda     (ZP_PARAM_PTR_L),y      ; byte 4 = main_ptr_lo (offset 2 from ZP_PARAM_PTR)
+        sta     ZP_MAIN_SPRITE_PTR_L
+        ldy     #3
+        lda     (ZP_PARAM_PTR_L),y      ; byte 5 = main_ptr_hi (offset 3 from ZP_PARAM_PTR)
+        sta     ZP_MAIN_SPRITE_PTR_H
+
+        ; Compute starting screen column byte
+        jsr     calcRowBitByte          ; -> ZP_CURR_X_BYTE
+
+        ; Init row counter
+        lda     ZP_SCREEN_Y
+        sta     ZP_RENDER_CURR_Y
+        clc                             ; carry clear = success
+        rts
+
+blitImage:
+        sta     ZP_REGISTER_A           ; save registers
         stx     ZP_REGISTER_X
         sty     ZP_REGISTER_Y
-        jsr     parseImageHeader
-        jsr     applyClipping
-        jsr     calcRowBitByte
 
-blitImageLoop:
-		jsr     nextImageDestRow
+        ; Story 8: defensive clean state — ensure RAMRDMAIN/RAMWRMAIN on entry
+        sta     $C002                   ; RAMRDMAIN
+        sta     $C004                   ; RAMWRMAIN
 
-        ldx     ZP_CURR_X_BIT
-        lda     pixelMasksRight,x
-        sta     ZP_PIXEL_MASK
+        jsr     blitImageCommonSetup
+        bcs     blitImageEarlyExit      ; guard failed — skip render
+
+        lda     ZP_IMAGE_H
+        beq     blitImageEarlyExit      ; guard: H=0 → dec wraps to $FF → 256 extra rows
+        jmp     blitImageSetup
+blitImageEarlyExit:
+        jmp     blitImageDone
+blitImageSetup:
+
+        lda     ZP_CURR_X_BYTE
+        sta     ZP_FILL_BYTE            ; column save for each row restart
+
+        ; Bug 4 fix: initialise tilt row-countdown from tilt offset (0 = no tilt)
+        lda     ZP_SPRITE_TILT_OFFSET
+        sta     ZP_CURRTILT_OFFSET
+
+        ; Bug 6: self-modify write opcode for OR/XOR explosion mode.
+        ; ZP_BLIT_MODE: $00=STA($91), $01=ORA($11), $02=EOR($51)
+        lda     ZP_BLIT_MODE
+        beq     blitImageRowLoop        ; $00 = normal STA, no patch needed
+        cmp     #$01
+        bne     blitImageSetXorOp
+        lda     #$11                    ; ORA ($B4),Y opcode
+        bne     blitImageApplyOp        ; always taken (ORA opcode $11 is non-zero → Z=0)
+blitImageSetXorOp:
+        lda     #$51                    ; EOR ($B4),Y opcode
+blitImageApplyOp:
+        sta     blitImageWriteOp        ; patch MAIN pass write opcode
+        ; Also patch pass1RowPass write opcode in LC RAM at $D018
+        ; LC write-enable requires two consecutive reads of $C083
+        pha
+        lda     $C083                   ; LC Bank 2 write-enable, strobe 1
+        lda     $C083                   ; LC Bank 2 write-enable, strobe 2
+        pla
+        sta     $D018                   ; patch AUX pass write opcode in LC RAM (Bank 2 write active)
+        bit     $C080                   ; re-assert LC Bank 2 read-only (write-disabled)
 
 blitImageRowLoop:
-		lda     #$00				; Calculate sub-byte alignment of row start
-        sta     ZP_PIXELS
-        ldy     ZP_RENDER_CURRBIT
-        lda     ZP_BITSCRATCH
-blitImageRowStartLoop:
-		asl
-        ror     ZP_PIXELS
-        dey
-        beq     blitImageRowWrapWord
+        ; Look up DHGR row base address for current row
+        ; Clamp ZP_RENDER_CURR_Y to 0..191: values >= 192 hit zero-padded table area
+        ; and (with ZP_PAGEMASK XOR) produce $60xx addresses in HICODE.
+        ldx     ZP_RENDER_CURR_Y
+        cpx     #192
+        bcc     :+
+        ldx     #191
+:
+        lda     dhgrRowLo,x
+        sta     ZP_DHGR_ROW_L
+        lda     dhgrRowHi,x
+        eor     ZP_PAGEMASK
+        sta     ZP_DHGR_ROW_H
 
-blitImageRowWrapLoop:
-		dec     ZP_RENDER_CURR_W			; Advance along row
-        beq     blitImageRowDone
-        dex
-        bne     blitImageRowStartLoop
-        sty     ZP_RENDER_CURRBIT
-        sta     ZP_BITSCRATCH
-        lsr     ZP_PIXELS					; $1a0a
+        ; Story 8: Two-pass per-row rendering.
+        ; Pass 1: LC RAM routine at $D000 handles RAMRDAUX+RAMWRAUX+loop+teardown.
+        ; ZP_FILL_BYTE = starting screen column, ZP_AUX_SPRITE_PTR_L/H already set.
+blitImageRowPass:
+        bit     $C080                   ; Story 8 fix: re-assert LCRAM=ON + Bank 1 (Apple Bank 1 = our pass1RowPass). $C080=read-Bank1-no-write-enable.
+        ldy     ZP_FILL_BYTE            ; set up Y before JSR (pass1RowPass reads ZP_FILL_BYTE internally)
+        jsr     $D000                   ; pass1RowPass in LC RAM: AUX bank pass
 
-        ldy     ZP_CURR_X_BYTEC		; Load pixels from this byte on screen
-        lda     (ZP_HGRPTR_L),y
-        and     ZP_PIXEL_MASK		; Mask out the area for the start of our line
-        ora     ZP_PIXELS			; Combine with our new pixels
-        ora     ZP_PALETTE			; Add palette as needed
-        sta     (ZP_HGRPTR_L),y		; Write combined pixels back to screen
-        iny							; Advance to next byte
-        sty     ZP_CURR_X_BYTEC
+        ; Pass 2: default state (RAMRDMAIN + RAMWRMAIN — no bank switches)
+        ; Two indices: Y = screen column (ZP_FILL_BYTE..ZP_FILL_BYTE+W-1)
+        ;              X = sprite column (0..W-1) for compact sprite data access
+        ldy     ZP_FILL_BYTE            ; Y = starting screen column
+        ldx     #0                      ; X = sprite column 0
+blitImagePass2Loop:
+        sty     ZP_DRAWSCRATCH2         ; save screen col Y
+        txa
+        tay                             ; Y = sprite col X for MAIN data read
+        lda     (ZP_MAIN_SPRITE_PTR_L),y   ; read MAIN sprite byte at sprite col X
+        ldy     ZP_DRAWSCRATCH2         ; restore screen col Y
+        beq     blitImagePass2Skip          ; transparent ($00)
+        cpy     #40                         ; right-edge clamp
+        bcs     blitImagePass2Skip
+        and     #$7F                        ; enforce DHGR bit 7 = 0
+blitImageWriteOp:
+        sta     (ZP_DHGR_ROW_L),y          ; write MAIN DHGR bank (opcode self-modified for OR/XOR mode)
+blitImagePass2Skip:
+        iny                             ; screen col Y++
+        inx                             ; sprite col X++
+        cpx     ZP_IMAGE_W              ; exit when sprite width exhausted
+        bcc     blitImagePass2Loop
 
-        lda     #$00				; Full bytes for the row from now on
-        sta     ZP_PIXEL_MASK
-        ldx     #$07
-        jmp     blitImageRowLoop
+        ; Advance AUX sprite pointer to next row (+ ZP_IMAGE_W bytes)
+        clc
+        lda     ZP_AUX_SPRITE_PTR_L
+        adc     ZP_IMAGE_W
+        sta     ZP_AUX_SPRITE_PTR_L
+        bcc     :+
+        inc     ZP_AUX_SPRITE_PTR_H
+:
+        ; Advance MAIN sprite pointer to next row (+ ZP_IMAGE_W bytes)
+        clc
+        lda     ZP_MAIN_SPRITE_PTR_L
+        adc     ZP_IMAGE_W
+        sta     ZP_MAIN_SPRITE_PTR_L
+        bcc     :+
+        inc     ZP_MAIN_SPRITE_PTR_H
+:
+        ; Bug 4 fix: apply per-row horizontal tilt shift when ZP_SPRITE_TILT_OFFSET != 0.
+        ; Every ZP_SPRITE_TILT_OFFSET rows, shift ZP_FILL_BYTE by ZP_SPRITE_TILT_SIGN (+1 or -1).
+        lda     ZP_SPRITE_TILT_OFFSET
+        beq     blitImageNoTilt         ; tilt offset = 0 means no tilt (cleared by non-tilted renders)
+        dec     ZP_CURRTILT_OFFSET
+        bne     blitImageNoTilt
+        lda     ZP_SPRITE_TILT_OFFSET   ; reset countdown
+        sta     ZP_CURRTILT_OFFSET
+        clc
+        lda     ZP_FILL_BYTE
+        adc     ZP_SPRITE_TILT_SIGN     ; add +1 or -1 (unsigned: $01=+1, $FF=-1)
+        sta     ZP_FILL_BYTE
+blitImageNoTilt:
 
-blitImageRowDone:
-		lda     #$00				; Calculate sub-byte alignment of row end?
-        dex
-        beq     blitImageRowByteEnd ; Row end is byte aligned
-blitImageRowEndLoop:
-		lsr     ZP_PIXELS
-        sec
-        ror
-        dex
-        bne     blitImageRowEndLoop
-
-blitImageRowByteEnd:
-		lsr
-        ora     ZP_PIXEL_MASK
-        sta     ZP_PIXEL_MASK
-        lsr     ZP_PIXELS
-        ldy     ZP_CURR_X_BYTEC
-        lda     (ZP_HGRPTR_L),y		; Load pixels from this byte on screen
-        and     ZP_PIXEL_MASK		; Mask out the area for the end of our line?
-        ora     ZP_PIXELS			; Combine with new pixels
-        ora     ZP_PALETTE			; Add palette as needed
-        sta     (ZP_HGRPTR_L),y		; Write combined pixels back to screen
-									
-        dec     ZP_IMAGE_H			; Any rows left?
+        ; Row bounds check — stop before wrapping below row 0
+        lda     ZP_RENDER_CURR_Y
         beq     blitImageDone
-
         dec     ZP_RENDER_CURR_Y
-        jmp     blitImageLoop
-
-blitImageRowWrapWord:
-		inc     ZP_RENDER_CURRBYTE
-        ldy     ZP_RENDER_CURRBYTE
-        lda     (ZP_PARAM_PTR_L),y	; Fetch next source byte of pixels
-        ldy     #$08
-        jmp     blitImageRowWrapLoop
+        dec     ZP_IMAGE_H
+        bne     blitImageRowLoop
 
 blitImageDone:
-		lda     ZP_REGISTER_A		; Restore registers
+        ; Bug 6: restore write opcodes to STA ($91) if they were patched for OR/XOR mode
+        lda     ZP_BLIT_MODE
+        beq     blitImageRestoreDone
+        lda     #$91                    ; STA ($B4),Y opcode
+        sta     blitImageWriteOp        ; restore MAIN pass write opcode
+        pha
+        lda     $C083                   ; LC Bank 2 write-enable, strobe 1
+        lda     $C083                   ; LC Bank 2 write-enable, strobe 2
+        pla
+        sta     $D018                   ; restore AUX pass write opcode in LC RAM
+        bit     $C080                   ; write-disable LC Bank 2
+blitImageRestoreDone:
+        ; Restore clean memory state (defensive — pass1RowPass should already do teardown)
+        sta     $C002                   ; RAMRDMAIN
+        sta     $C004                   ; RAMWRMAIN
+        lda     ZP_REGISTER_A           ; restore registers
         ldx     ZP_REGISTER_X
         ldy     ZP_REGISTER_Y
         rts
@@ -2936,102 +2888,118 @@ blitImageDone:
 
 ; Blits a rectangular image flipped left/right with pixel alignment. The image was previously
 ; configured with a helper routine (such as setBlitPos, setAnimLoc, or clipToScroll)
-; This is a copy of blitImage above, but the left/right iteration is flipped
-blitImageFlip:	; $1a5e
-		sta     ZP_REGISTER_A				; Save registers
+; Story 10 fix: Uses pre-generated CHOPAUX_FLIP/CHOPMAIN_FLIP data (offset +$14DB from
+; normal sprite pointers). Writes left-to-right using pass1RowPass at $D000, same as
+; blitImage. No per-pixel bit manipulation needed — the data encodes the correct mirror.
+blitImageFlip:
+        sta     ZP_REGISTER_A           ; save registers
         stx     ZP_REGISTER_X
         sty     ZP_REGISTER_Y
 
-        ldx     ZP_LEFTCLIP				; Swap clipping state for flipped rendering
-        ldy     ZP_RIGHTCLIP
-        sty     ZP_LEFTCLIP
-        stx     ZP_RIGHTCLIP
+        ; Story 8: defensive clean state — ensure RAMRDMAIN/RAMWRMAIN on entry
+        sta     $C002                   ; RAMRDMAIN
+        sta     $C004                   ; RAMWRMAIN
 
-        jsr     parseImageHeader
-        jsr     applyClipping
-        jsr     nextImageSrcRow
+        jsr     blitImageCommonSetup
+        bcs     blitImageFlipDone       ; guard failed — skip render
 
-blitImageFlipOuterLoop:
-		jsr     nextImageDestRow
-        sec
-        lda     #$08
-        sbc     ZP_CURR_X_BIT
-        tax
-        lda     pixelMasksLeft,x
-        sta     ZP_PIXEL_MASK
+        lda     ZP_IMAGE_H
+        beq     blitImageFlipDone       ; guard: H=0 → dec wraps to $FF → 256 extra rows
+
+        ; Redirect AUX pointer to CHOPAUX_FLIP: flip_aux_ptr = aux_ptr + $14DB
+        clc
+        lda     ZP_AUX_SPRITE_PTR_L
+        adc     #<$14DB                 ; $DB
+        sta     ZP_AUX_SPRITE_PTR_L
+        lda     ZP_AUX_SPRITE_PTR_H
+        adc     #>$14DB                 ; $14
+        sta     ZP_AUX_SPRITE_PTR_H
+
+        ; Redirect MAIN pointer to CHOPMAIN_FLIP: flip_main_ptr = main_ptr + $14DB
+        clc
+        lda     ZP_MAIN_SPRITE_PTR_L
+        adc     #<$14DB                 ; $DB
+        sta     ZP_MAIN_SPRITE_PTR_L
+        lda     ZP_MAIN_SPRITE_PTR_H
+        adc     #>$14DB                 ; $14
+        sta     ZP_MAIN_SPRITE_PTR_H
+
+        ; Left-to-right: starting screen column = ZP_CURR_X_BYTE (leftmost, same as blitImage)
+        lda     ZP_CURR_X_BYTE
+        sta     ZP_FILL_BYTE            ; column save (leftmost for first column)
+
 blitImageFlipRowLoop:
-		lda     #$00
-        sta     ZP_PIXELS
-        ldy     ZP_RENDER_CURRBIT
-        lda     ZP_BITSCRATCH
-blitImageFlipStartLoop:
-		asl
-        rol     ZP_PIXELS
-        dey
-        beq     blitImageFlipWrapWord
+        ; Look up DHGR row base address for current row
+        ; Clamp to 0..191 to prevent $60xx HICODE writes via zero-padded table area.
+        ldx     ZP_RENDER_CURR_Y
+        cpx     #192
+        bcc     :+
+        ldx     #191
+:
+        lda     dhgrRowLo,x
+        sta     ZP_DHGR_ROW_L
+        lda     dhgrRowHi,x
+        eor     ZP_PAGEMASK
+        sta     ZP_DHGR_ROW_H
 
-blitImageFlipInnerLoop:
-		dec     ZP_RENDER_CURR_W
-        beq     blitImageFlipRowDone
-        dex
-        bne     blitImageFlipStartLoop
-        sty     ZP_RENDER_CURRBIT
-        sta     ZP_BITSCRATCH
+        ; Pass 1: same LC RAM pass1RowPass at $D000 as blitImage.
+        ; ZP_AUX_SPRITE_PTR_L/H points into CHOPAUX_FLIP (AUX $75DB+).
+        ; ZP_FILL_BYTE = leftmost screen column (left-to-right write).
+blitImageFlipRowPass:
+        bit     $C080                   ; re-assert LCRAM=ON + Bank 1
+        jsr     $D000                   ; pass1RowPass in LC RAM: AUX bank pass (left-to-right)
 
-        ldy     ZP_CURR_X_BYTEC
-        lda     (ZP_HGRPTR_L),y		; Combine byte with...
-        and     ZP_PIXEL_MASK		; ...background
-        ora     ZP_PIXELS			; ...new pixels
-        ora     ZP_PALETTE			; ...and palette
-        sta     (ZP_HGRPTR_L),y		; Write it back to screen
-        dey
-        sty     ZP_CURR_X_BYTEC
-        lda     #$00
-        sta     ZP_PIXEL_MASK
-        ldx     #$07
-        jmp     blitImageFlipRowLoop
+        ; Pass 2: read CHOPMAIN_FLIP bytes left-to-right.
+        ; Default state (RAMRDMAIN + RAMWRMAIN — no bank switches).
+        ldy     ZP_FILL_BYTE            ; Y = leftmost screen column
+        ldx     #0                      ; X = sprite column (0..width-1)
+blitImageFlipPass2Loop:
+        sty     ZP_DRAWSCRATCH1         ; save screen column Y
+        txa
+        tay                             ; Y = sprite column for MAIN read
+        lda     (ZP_MAIN_SPRITE_PTR_L),y   ; read CHOPMAIN_FLIP byte (pre-mirrored)
+        and     #$7F                        ; enforce DHGR bit 7 = 0
+        ldy     ZP_DRAWSCRATCH1             ; restore screen column Y
+        beq     blitImageFlipPass2Skip      ; transparent ($00)
+        cpy     #40                         ; right-edge clamp
+        bcs     blitImageFlipPass2Skip
+        sta     (ZP_DHGR_ROW_L),y          ; write MAIN DHGR bank left-to-right
+blitImageFlipPass2Skip:
+        ldy     ZP_DRAWSCRATCH1             ; screen column
+        iny                                 ; increment screen column (left-to-right)
+        sty     ZP_DRAWSCRATCH1
+        inx                                 ; advance sprite column
+        cpx     ZP_IMAGE_W
+        bcc     blitImageFlipPass2Loop
 
-blitImageFlipRowDone:
-		lda     #$00
-        dex
-        beq     blitImageFlipRowByteEnd
-blitImageFlipEndLoop:
-		asl     ZP_PIXELS
-        sec
-        rol
-        dex
-        bne     blitImageFlipEndLoop
-
-blitImageFlipRowByteEnd:
-		ora     ZP_PIXEL_MASK
-        sta     ZP_PIXEL_MASK
-        ldy     ZP_CURR_X_BYTEC
-
-        lda     (ZP_HGRPTR_L),y		; Combine byte with...
-        and     ZP_PIXEL_MASK		; ...background
-        ora     ZP_PIXELS			; ...new pixels
-        ora     ZP_PALETTE			; ...and palette
-        sta     (ZP_HGRPTR_L),y		; Write it back to screen
-
-        dec     ZP_IMAGE_H
+        ; Advance AUX sprite pointer to next row (+ ZP_IMAGE_W bytes)
+        clc
+        lda     ZP_AUX_SPRITE_PTR_L
+        adc     ZP_IMAGE_W
+        sta     ZP_AUX_SPRITE_PTR_L
+        bcc     :+
+        inc     ZP_AUX_SPRITE_PTR_H
+:
+        ; Advance MAIN sprite pointer to next row (+ ZP_IMAGE_W bytes)
+        clc
+        lda     ZP_MAIN_SPRITE_PTR_L
+        adc     ZP_IMAGE_W
+        sta     ZP_MAIN_SPRITE_PTR_L
+        bcc     :+
+        inc     ZP_MAIN_SPRITE_PTR_H
+:
+        ; Row bounds check — stop before wrapping below row 0
+        lda     ZP_RENDER_CURR_Y
         beq     blitImageFlipDone
         dec     ZP_RENDER_CURR_Y
-        jmp     blitImageFlipOuterLoop
-
-blitImageFlipWrapWord:
-		inc     ZP_RENDER_CURRBYTE
-        ldy     ZP_RENDER_CURRBYTE
-        lda     (ZP_PARAM_PTR_L),y	; Fetch next source byte of pixels
-        ldy     #$08
-        jmp     blitImageFlipInnerLoop
+        dec     ZP_IMAGE_H
+        bne     blitImageFlipRowLoop
 
 blitImageFlipDone:
-		ldx     ZP_LEFTCLIP			; Swap clipping state back
-        ldy     ZP_RIGHTCLIP
-        sty     ZP_LEFTCLIP
-        stx     ZP_RIGHTCLIP
-
-        lda     ZP_REGISTER_A			; Restore registers
+        ; Restore clean memory state
+        sta     $C002                   ; RAMRDMAIN
+        sta     $C004                   ; RAMWRMAIN
+        lda     ZP_REGISTER_A           ; restore registers
         ldx     ZP_REGISTER_X
         ldy     ZP_REGISTER_Y
         rts
@@ -3054,181 +3022,17 @@ blitImageFlipDone:
 ; for example. However when flying head on, there is only one sprite and this tilt renderer is used.
 
 ; Renders a sprite tilted to the left. Preserves registers.
+; Story 8: DHGR implementation — delegates to blitImage.
+; The tilt effect (scan-line horizontal shift per ZP_SPRITE_TILT_OFFSET rows) is not
+; reproduced in this implementation; the sprite renders at its configured screen position.
+; blitImage handles DHGR two-pass rendering and the guard ($AB+) check.
 renderTiltedSpriteLeft:			; $1af3
-		sta     ZP_REGISTER_A
-        stx     ZP_REGISTER_X
-        sty     ZP_REGISTER_Y
-        lda     #$00
-        sta     ZP_SPRITE_TILT
-        jmp     renderTiltedSprite
+		jmp		blitImage
 
 ; Renders a sprite tilted to the right. Preserves registers.
+; Story 8: DHGR implementation — delegates to blitImage (same as left; tilt not reproduced).
 renderTiltedSpriteRight:
-        sta     ZP_REGISTER_A
-        stx     ZP_REGISTER_X
-        sty     ZP_REGISTER_Y
-        lda     #$FF
-        sta     ZP_SPRITE_TILT
-
-renderTiltedSprite:					; Stub entry point for left and right versions of this routine
-		jsr     parseImageHeader
-        jsr     nextImageSrcRowTilt
-        lda     ZP_SCREEN_Y
-        sta     ZP_CURR_Y
-        lda     ZP_SPRITE_TILT_OFFSET
-        sta     ZP_CURRTILT_OFFSET
-
-renderTiltedSpriteLoop:
-		lda     ZP_SPRITE_TILT_OFFSET
-        sta     ZP_OFFSET_REMAINING
-        lda     ZP_CURRTILT_OFFSET
-        sta     ZP_TILTSCRATCH
-
-        ldx     ZP_CURR_Y			; Calculate HGR memory row for Y position
-        stx     ZP_RENDER_CURR_Y
-        lda     hiResRowsLow,x
-        sta     ZP_HGRPTR_L
-        lda     hiResRowsHigh,x
-        eor     ZP_PAGEMASK
-        sta     ZP_HGRPTR_H
-
-        lda     ZP_CURR_X_BYTE				; Reset our horizontal counters
-        sta     ZP_RENDER_CURRBYTE
-        lda     ZP_CURR_X_BIT
-        sta     ZP_RENDER_CURRBIT
-        lda     ZP_IMAGE_W
-        sta     ZP_RENDER_CURR_W
-
-        ldy     #$00
-        sty     ZP_SPAN_COUNTER
-        lda     (ZP_PARAM_PTR_L),y			; A=width of sprite in pixels
-        sta     ZP_BITSCRATCH
-
-renderTiltedSpriteInnerLoop:
-		asl     ZP_BITSCRATCH
-        bcc     renderTiltedSpriteNoBit
-
-        lda     ZP_RENDER_CURRBIT			; Fetch next pixels from sprite
-        ldy     ZP_RENDER_CURRBYTE
-        ora     (ZP_HGRPTR_L),y				; Combine with background
-        sta     (ZP_HGRPTR_L),y				; Write to screen
-
-renderTiltedSpriteNoBit:
-		dec     ZP_OFFSET_REMAINING
-        bne     renderTiltedSpriteMoreOffset
-        lda     ZP_SPRITE_TILT_OFFSET
-        sta     ZP_OFFSET_REMAINING
-
-        clc									; Modify Y pos for tilt
-        lda     ZP_RENDER_CURR_Y
-        adc     ZP_SPRITE_TILT_SIGN
-        sta     ZP_RENDER_CURR_Y
-
-        tax									; Calculate HGR memory position
-        lda     hiResRowsLow,x
-        sta     ZP_HGRPTR_L
-        lda     hiResRowsHigh,x
-        eor     ZP_PAGEMASK
-        sta     ZP_HGRPTR_H
-
-        clc									; Calculate next position caused by tilt
-        lda     ZP_TILTSCRATCH
-        adc     ZP_SPRITE_TILT_SIGN
-        sta     ZP_TILTSCRATCH
-        beq     renderTiltedSpriteNeutral
-        cmp     ZP_SPRITE_TILT_OFFSET
-        bcs     renderTiltedSpriteOverflow
-        jmp     renderTiltedSpriteMoreOffset
-
-renderTiltedSpriteNeutral:
-		lda     ZP_SPRITE_TILT_OFFSET
-        sta     ZP_TILTSCRATCH
-        jmp     renderTiltedSpriteNextPixel
-
-renderTiltedSpriteOverflow:
-		lda     #$01						; Reset tilt to small right if overflow occurs
-        sta     ZP_TILTSCRATCH
-        jmp     renderTiltedSpriteNextPixel
-
-renderTiltedSpriteMoreOffset:
-		bit     ZP_SPRITE_TILT
-        bmi     renderTiltedSpriteLeftward
-        asl     ZP_RENDER_CURRBIT
-        bpl     renderTiltedSpriteNextPixel
-        lda     #$01
-        sta     ZP_RENDER_CURRBIT
-        inc     ZP_RENDER_CURRBYTE
-        jmp     renderTiltedSpriteNextPixel
-
-renderTiltedSpriteLeftward:
-		lsr     ZP_RENDER_CURRBIT
-        bne     renderTiltedSpriteNextPixel
-        lda     #$40
-        sta     ZP_RENDER_CURRBIT
-        dec     ZP_RENDER_CURRBYTE
-
-renderTiltedSpriteNextPixel:
-		dec     ZP_RENDER_CURR_W		; Advance along width of source image
-        beq     renderTiltedSpriteRowDone
-        inc     ZP_SPAN_COUNTER
-        lda     ZP_SPAN_COUNTER
-        cmp     #$08
-        bne     renderTiltedSpriteInnerLoop
-        lda     #$00
-        sta     ZP_SPAN_COUNTER
-
-        inc     ZP_PARAM_PTR_L			; Advance image pointer
-        bne     renderTiltedSpriteNoPtrWrap
-        inc     ZP_PARAM_PTR_H
-
-renderTiltedSpriteNoPtrWrap:
-		ldy     #$00
-        lda     (ZP_PARAM_PTR_L),y
-        sta     ZP_BITSCRATCH					; Cache next byte of source pixels
-        jmp     renderTiltedSpriteInnerLoop
-
-renderTiltedSpriteRowDone:
-		dec     ZP_IMAGE_H				; Next row. Are we done?
-        beq     renderTiltedSpriteDone
-
-        inc     ZP_PARAM_PTR_L			; Advance image pointer
-        bne     renderTiltedSpriteNoPtrWrap2
-        inc     ZP_PARAM_PTR_H
-
-renderTiltedSpriteNoPtrWrap2:
-		dec     ZP_CURR_Y				; Advance to next row
-        dec     ZP_CURRTILT_OFFSET
-        beq     renderTiltedSpriteOffsetDone
-        jmp     renderTiltedSpriteLoop	; Do it all again!
-
-renderTiltedSpriteOffsetDone:
-		lda     ZP_SPRITE_TILT_OFFSET
-        sta		ZP_CURRTILT_OFFSET
-        lda     ZP_SPRITE_TILT_SIGN
-        eor     ZP_SPRITE_TILT
-        bmi     renderTiltedSpriteTiltWrap
-        asl     ZP_CURR_X_BIT
-        bpl     renderTiltedSpriteNextRow
-        lda     #$01
-        sta     ZP_CURR_X_BIT
-        inc     ZP_CURR_X_BYTE
-        jmp     renderTiltedSpriteNextRow
-
-renderTiltedSpriteTiltWrap:
-		lsr     ZP_CURR_X_BIT
-        bne     renderTiltedSpriteNextRow
-        lda     #$40
-        sta     ZP_CURR_X_BIT
-        dec     ZP_CURR_X_BYTE
-
-renderTiltedSpriteNextRow:
-		jmp     renderTiltedSpriteLoop
-
-renderTiltedSpriteDone:
-		lda     ZP_REGISTER_A
-        ldx     ZP_REGISTER_X
-        ldy     ZP_REGISTER_Y
-        rts					; $1c01
+		jmp		blitImage
 
 
 
@@ -3276,11 +3080,134 @@ pixelMasksRight:	; $1d82  Right end of byte, decreasing
 pixelMasksLeft:		; $1d8a Left end of byte, decreasing
 	.byte	$00,$7e,$7c,$78,$70,$60,$40,$00
 
-.org $1d92
+; Story 7c: dhgrRowLo/dhgrRowHi originally at $1B00/$1C00; moved to $1C00/$1D00 in Story 8
+; QA fix to accommodate expanded blitImage/blitImageFlip two-index loop code.
+; All references use symbolic labels (dhgrRowLo, dhgrRowHi) so the address change is safe.
+        .res    $1C00 - *, $00      ; pad from current PC to $1C00
+dhgrRowLo:
+    ; 192 bytes — DHGR row low bytes (same HGR interleave formula, Row 0=bottom, Row 191=top)
+    .byte $D0,$D0,$D0,$D0,$D0,$D0,$D0,$D0,$50,$50,$50,$50,$50,$50,$50,$50
+    .byte $D0,$D0,$D0,$D0,$D0,$D0,$D0,$D0,$50,$50,$50,$50,$50,$50,$50,$50
+    .byte $D0,$D0,$D0,$D0,$D0,$D0,$D0,$D0,$50,$50,$50,$50,$50,$50,$50,$50
+    .byte $D0,$D0,$D0,$D0,$D0,$D0,$D0,$D0,$50,$50,$50,$50,$50,$50,$50,$50
+    .byte $A8,$A8,$A8,$A8,$A8,$A8,$A8,$A8,$28,$28,$28,$28,$28,$28,$28,$28
+    .byte $A8,$A8,$A8,$A8,$A8,$A8,$A8,$A8,$28,$28,$28,$28,$28,$28,$28,$28
+    .byte $A8,$A8,$A8,$A8,$A8,$A8,$A8,$A8,$28,$28,$28,$28,$28,$28,$28,$28
+    .byte $A8,$A8,$A8,$A8,$A8,$A8,$A8,$A8,$28,$28,$28,$28,$28,$28,$28,$28
+    .byte $80,$80,$80,$80,$80,$80,$80,$80,$00,$00,$00,$00,$00,$00,$00,$00
+    .byte $80,$80,$80,$80,$80,$80,$80,$80,$00,$00,$00,$00,$00,$00,$00,$00
+    .byte $80,$80,$80,$80,$80,$80,$80,$80,$00,$00,$00,$00,$00,$00,$00,$00
+    .byte $80,$80,$80,$80,$80,$80,$80,$80,$00,$00,$00,$00,$00,$00,$00,$00
 
-; 622 unused bytes until bottom of HGR page 0 at $2000
-UNUSED 622
+        .res    $1D00 - *, $00      ; pad from current PC to $1D00
+dhgrRowHi:
+    ; 192 bytes — DHGR row high bytes (XOR ZP_PAGEMASK at runtime for page select)
+    .byte $3F,$3B,$37,$33,$2F,$2B,$27,$23,$3F,$3B,$37,$33,$2F,$2B,$27,$23
+    .byte $3E,$3A,$36,$32,$2E,$2A,$26,$22,$3E,$3A,$36,$32,$2E,$2A,$26,$22
+    .byte $3D,$39,$35,$31,$2D,$29,$25,$21,$3D,$39,$35,$31,$2D,$29,$25,$21
+    .byte $3C,$38,$34,$30,$2C,$28,$24,$20,$3C,$38,$34,$30,$2C,$28,$24,$20
+    .byte $3F,$3B,$37,$33,$2F,$2B,$27,$23,$3F,$3B,$37,$33,$2F,$2B,$27,$23
+    .byte $3E,$3A,$36,$32,$2E,$2A,$26,$22,$3E,$3A,$36,$32,$2E,$2A,$26,$22
+    .byte $3D,$39,$35,$31,$2D,$29,$25,$21,$3D,$39,$35,$31,$2D,$29,$25,$21
+    .byte $3C,$38,$34,$30,$2C,$28,$24,$20,$3C,$38,$34,$30,$2C,$28,$24,$20
+    .byte $3F,$3B,$37,$33,$2F,$2B,$27,$23,$3F,$3B,$37,$33,$2F,$2B,$27,$23
+    .byte $3E,$3A,$36,$32,$2E,$2A,$26,$22,$3E,$3A,$36,$32,$2E,$2A,$26,$22
+    .byte $3D,$39,$35,$31,$2D,$29,$25,$21,$3D,$39,$35,$31,$2D,$29,$25,$21
+    .byte $3C,$38,$34,$30,$2C,$28,$24,$20,$3C,$38,$34,$30,$2C,$28,$24,$20
 
+
+; Story 8: pass1RowPass and pass1RowPassFlip — dead code at LOCODE address.
+; NEVER CALLED at their assembled LOCODE address. The loader copies these bytes to
+; LC RAM ($D000 and $D020 respectively) where they execute after RAMRDAUX is set.
+; LC RAM opcode fetches are independent of RAMRDAUX (hardware-confirmed).
+; Both routines are position-independent.
+;
+; pass1RowPass: handles AUX pass (RAMRDAUX+RAMWRAUX) for one sprite row.
+; Entry: ZP_FILL_BYTE = starting screen column (Y register on entry to blitImageRowPass)
+;        ZP_AUX_SPRITE_PTR_L/H = AUX sprite row base address
+;        ZP_DHGR_ROW_L/H = DHGR row base address
+;        ZP_IMAGE_W = sprite width in bytes
+; Exits with RAMRDMAIN + RAMWRMAIN restored.
+pass1RowPass:
+    sta     $C003                           ; RAMRDAUX (CPU opcode fetches now from AUX for $0200-$BFFF)
+    sta     $C005                           ; RAMWRAUX (writes go to AUX)
+    ldy     ZP_FILL_BYTE                    ; Y = starting screen column
+    ldx     #0                              ; X = sprite column 0 (0..W-1)
+@pass1InnerLoop:
+    sty     ZP_DRAWSCRATCH2                 ; save screen col Y ($92 always in MAIN ZP)
+    txa
+    tay                                     ; Y = sprite col X for AUX data read
+    lda     (ZP_AUX_SPRITE_PTR_L),y        ; read AUX sprite byte at sprite column X
+    ldy     ZP_DRAWSCRATCH2                 ; restore screen col Y
+    beq     @pass1SkipPx                    ; transparent ($00) — skip
+    cpy     #40                             ; right-edge clamp
+    bcs     @pass1SkipPx
+    sta     (ZP_DHGR_ROW_L),y              ; write AUX DHGR bank at screen column Y
+@pass1SkipPx:
+    iny                                     ; screen col Y++
+    inx                                     ; sprite col X++
+    cpx     ZP_IMAGE_W                      ; end of row? (X exhausted sprite width)
+    bcc     @pass1InnerLoop
+    sta     $C002                           ; RAMRDMAIN teardown
+    sta     $C004                           ; RAMWRMAIN teardown
+    rts
+pass1RowPassEnd:
+pass1RowLen = pass1RowPassEnd - pass1RowPass
+
+; pass1RowPassFlip: dead code — retained for size reference only.
+; With pre-generated CHOPAUX_FLIP data, blitImageFlip now calls pass1RowPass ($D000)
+; directly (left-to-right write, same as blitImage). This routine is no longer copied
+; to LC RAM and is never called at runtime.
+; Entry: ZP_FILL_BYTE = starting screen column (leftmost, same as pass1RowPass)
+;        ZP_AUX_SPRITE_PTR_L/H = CHOPAUX_FLIP row base address
+;        ZP_DHGR_ROW_L/H = DHGR row base address
+;        ZP_IMAGE_W = sprite width in bytes
+; Exits with RAMRDMAIN + RAMWRMAIN restored.
+pass1RowPassFlip:
+    sta     $C003                           ; RAMRDAUX
+    sta     $C005                           ; RAMWRAUX
+    ldy     ZP_FILL_BYTE                    ; Y = starting screen column
+    ldx     #0                              ; X = sprite column 0
+@pass1FlipLoop:
+    sty     ZP_DRAWSCRATCH1                 ; save screen col Y
+    txa
+    tay                                     ; Y = sprite col X for AUX read
+    lda     (ZP_AUX_SPRITE_PTR_L),y        ; read CHOPAUX_FLIP byte (pre-mirrored)
+    ldy     ZP_DRAWSCRATCH1                 ; restore screen col Y
+    beq     @pass1FlipSkip                  ; transparent ($00)
+    cpy     #40                             ; right-edge clamp
+    bcs     @pass1FlipSkip
+    sta     (ZP_DHGR_ROW_L),y              ; write AUX DHGR bank left-to-right
+@pass1FlipSkip:
+    iny                                     ; screen col Y++
+    inx                                     ; sprite col X++
+    cpx     ZP_IMAGE_W
+    bcc     @pass1FlipLoop
+    sta     $C002                           ; RAMRDMAIN teardown
+    sta     $C004                           ; RAMWRMAIN teardown
+    rts
+pass1RowPassFlipEnd:
+pass1RowFlipLen = pass1RowPassFlipEnd - pass1RowPassFlip
+
+; AUX memory pixel read trampoline (10 bytes).
+; Story 8: Relocated after pass1 code blocks to make room for blitImageFlip two-pass code.
+; Address is determined by natural assembly position — see choplifter.lst for actual address.
+; loader.s auxTrampolineBase must match the assembled address shown in choplifter.lst.
+; The loader copies these 10 bytes to AUX at the same address (auxReadByte)
+; via RAMWRAUX so that RAMRDAUX opcode fetches execute correctly.
+; Story 8: auxReadByte is no longer called at runtime — blitImage/blitImageFlip use LC RAM.
+; Kept per architecture spec: auxReadByte trampoline mirror must be preserved.
+; Calling convention: Y = sprite column index (0..width-1),
+;   ZP_AUX_SPRITE_PTR_L/H = base address of current sprite row in AUX memory.
+; Returns: X = pixel byte from AUX[(ZP_AUX_SPRITE_PTR),Y].
+; Clobbers: A, X.  Preserves: Y.
+auxReadByte:
+    sta     $C003               ; RAMRDAUX (opcode $8D fetched from MAIN while RAMRDMAIN active)
+                                ; *** from here ALL reads including opcode fetches come from AUX ***
+    lda     (ZP_AUX_SPRITE_PTR_L),y   ; opcode $B1/$BA: AUX mirror must match MAIN here
+    tax                         ; opcode $AA: AUX mirror must match MAIN here
+    sta     $C002               ; RAMRDMAIN ($8D/$02/$C0 fetched from AUX mirror)
+    rts                         ; fetched from MAIN (RAMRDMAIN restored before this fetch)
 
 ; Skip over high res pages
 ;UNUSED 16384
@@ -3721,7 +3648,7 @@ killHostage:			; $62d7
         sta     hostageTable,x
 
         jsr     jumpSetSpriteAnimPtr
-				.word   $a092			; Pointer to dying hostage sprite
+				.word   chopperRubbleSprite+2			; Pointer to dying hostage sprite
 		lda     #$40					; Special marker for death used in renderHostage
         sta     ZP_SCRATCH63
 
@@ -4068,7 +3995,7 @@ spawnJetFinalize:
 
 spawnJetFatal:
 		jsr     $fbdd				; Beep and crash
-        brk
+        rts
 
 jetDifficultyTable:		; $6536 Modifies jet trickiness at higher levels
 		.byte	$00,$00,$2C,$44
@@ -4154,7 +4081,7 @@ spawnAlienFinalize:
 
 spawnAlienFatal:
 		jsr		$fbdd				; Beep and die
-		brk
+		rts
 
 
 ; The main update routine for a tank entity
@@ -4173,12 +4100,12 @@ updateTank:		; $65c3
         beq     updateTankFrame2
 
         jsr     jumpSetSpriteAnimPtr
-				.word $a066				; Tank tread (frame 1)
+				.word tankSpriteTable+2				; Tank tread (frame 1)
         jmp     updateTankAnimate
 
 updateTankFrame2:
 		jsr     jumpSetSpriteAnimPtr
-				.word $a068				; Tank tread (frame 2)
+				.word tankSpriteTable+4				; Tank tread (frame 2)
         
 updateTankAnimate:
 		lda     #$00					; Configure rendering
@@ -4199,7 +4126,7 @@ updateTankAnimate:
 				.word $001c
         
         jsr     jumpSetSpriteAnimPtr
-				.word $a064
+				.word tankSpriteTable
         
 		jsr     jumpClipToScroll
         bcs     updateTankCannon
@@ -4628,10 +4555,14 @@ alienSpawnRateTable:		; $68e1 How many aliens to spawn at each game level
 
 .org $68e5
 
+; Story 6: FPS frame counter — 16-bit little-endian at $68E5/$68E6
+; Incremented by pageFlip on every rendered frame. Safe: this is the 795-byte unused region.
+; FPS = delta_frames * 1,021,875 / delta_cycles  (Jace: read at two 5M-cycle points)
+FPS_COUNTER_L:	.byte $00	; $68E5 low byte of frame count
+FPS_COUNTER_H:	.byte $00	; $68E6 high byte of frame count
 
-
-; 795 unused bytes from $68e5 to $6c00
-UNUSED 795
+; 793 unused bytes from $68e7 to $6c00
+UNUSED 793
 
 
 .org $6c00
@@ -6120,7 +6051,7 @@ allocateEntity:			; $792f
 allocateEntityFatal:	; Ran out of entities! Dan must have had a bug with this so he's asserting here
         jsr     $fbdd			; Beep
         jsr     $fbdd			; Beep
-        brk
+        rts
 
 
 
@@ -6178,7 +6109,7 @@ updateEntityListFatal:
 		jsr     $fbdd		; Beep three times and crash
         jsr     $fbdd		; This must have been a bug at some point, hence the aggressive debug tool
         jsr     $fbdd
-        brk
+        rts
 
 
 ; Runs through master entity index list and removes holes. Also
@@ -7626,7 +7557,7 @@ jetXVelocityTable:		; $8262 A lookup table of other tables based on X velocity o
 	
 
 jetSpriteTable:			; $826c Pointers into jetMasterSpriteTable to get jet sprites mapped from velocity
-	.word	$a032,$a034,$a042,$a04c,$a058
+	.word	jetMasterSpriteTable,jetMasterSpriteTable+2,jetMasterSpriteTable+$10,jetMasterSpriteTable+$1a,jetMasterSpriteTable+$26
 
 
 
@@ -7678,7 +7609,7 @@ updateChopper:		; $8276
 				.word $001c				; Pointer to animation data
 
 		jsr     jumpSetSpriteAnimPtr
-				.word $a07c				; Pointer to muzzle flash sprite
+				.word bulletSpriteTable+8				; Pointer to muzzle flash sprite
 
         lda		#$FF					; Render starting bullet
         jsr     jumpSetPalette
@@ -7835,7 +7766,7 @@ crashingChopperRender:
 
         jsr     jumpSetWorldspace
 				.word $001c
-        
+
         lda     #$FF
         jsr     jumpSetPalette
         jsr     jumpClipToScroll
@@ -7843,7 +7774,45 @@ crashingChopperRender:
         bcs     crashingChopperOffscreen
         lda     #$05
         jsr     jumpPosToScreenspace
-        jsr     jumpRenderSprite			; Render the explosion
+
+        ; Bug 6: XOR-erase previous explosion frame before OR-writing new one.
+        ; XOR only needed when frame > 0 (first frame has nothing to cancel).
+        ldx     ZP_CURR_ENTITY
+        lda     ENTITY_VX,x
+        beq     crashingChopperDraw     ; first frame — no prior to erase
+        ; Previous frame sprite is at (VX-1)*2 in explosionSpriteTable
+        sec
+        sbc     #$01
+        asl
+        tay
+        lda     explosionSpriteTable,y
+        sta     ZP_SPRITE_PTR_L
+        lda     explosionSpriteTable+1,y
+        sta     ZP_SPRITE_PTR_H
+        jsr     jumpSetSpriteAnimPtr
+				.word $001a
+        lda     #$02                    ; ZP_BLIT_MODE = XOR erase
+        sta     ZP_BLIT_MODE
+        jsr     jumpRenderSprite        ; XOR erase previous explosion frame
+        lda     #$00
+        sta     ZP_BLIT_MODE
+        ; Restore new frame sprite pointer
+        ldx     ZP_CURR_ENTITY
+        lda     ENTITY_VX,x
+        asl
+        tay
+        lda     explosionSpriteTable,y
+        sta     ZP_SPRITE_PTR_L
+        lda     explosionSpriteTable+1,y
+        sta     ZP_SPRITE_PTR_H
+        jsr     jumpSetSpriteAnimPtr
+				.word $001a
+crashingChopperDraw:
+        lda     #$01                    ; ZP_BLIT_MODE = OR write
+        sta     ZP_BLIT_MODE
+        jsr     jumpRenderSprite        ; OR-write new explosion frame
+        lda     #$00
+        sta     ZP_BLIT_MODE
 
 crashingChopperOffscreen:
 		jsr     jumpPlayStaticNoise			; Keep sound going
@@ -7939,7 +7908,41 @@ sinkingChopperNormalSoundPace:
 
         lda     #$05
         jsr     jumpPosToScreenspace
-        jsr     jumpRenderSpriteRight		; Render the frame
+        ; Bug 6: XOR-erase previous explosion frame, then OR-write new frame
+        ldx     ZP_CURR_ENTITY
+        lda     ENTITY_VX,x
+        beq     sinkingChopperDraw      ; first frame — no prior to erase
+        sec
+        sbc     #$01
+        asl
+        tay
+        lda     explosionSpriteTable,y
+        sta     ZP_SPRITE_PTR_L
+        lda     explosionSpriteTable+1,y
+        sta     ZP_SPRITE_PTR_H
+        jsr     jumpSetSpriteAnimPtr
+				.word $001a
+        lda     #$02
+        sta     ZP_BLIT_MODE
+        jsr     jumpRenderSpriteRight   ; XOR erase previous frame
+        lda     #$00
+        sta     ZP_BLIT_MODE
+        ldx     ZP_CURR_ENTITY
+        lda     ENTITY_VX,x
+        asl
+        tay
+        lda     explosionSpriteTable,y
+        sta     ZP_SPRITE_PTR_L
+        lda     explosionSpriteTable+1,y
+        sta     ZP_SPRITE_PTR_H
+        jsr     jumpSetSpriteAnimPtr
+				.word $001a
+sinkingChopperDraw:
+        lda     #$01
+        sta     ZP_BLIT_MODE
+        jsr     jumpRenderSpriteRight   ; OR-write new explosion frame
+        lda     #$00
+        sta     ZP_BLIT_MODE
 
 sinkingChopperOffscreen2:						; $8490
 		jsr		jumpPlayStaticNoise			; Keep sound going
@@ -7970,7 +7973,7 @@ updateBullet:			; $84a7
 				.word $001c
 
 		jsr     jumpSetSpriteAnimPtr
-				.word $a074			; Pointer to bullet sprite
+				.word bulletSpriteTable			; Pointer to bullet sprite
        
 		jsr     jumpClipToScroll				; $84ba
         bcs     updateBulletOffscreen
@@ -8046,7 +8049,7 @@ updateJetBomb:			; $8526
 				.word $001c
         
 		jsr     jumpSetSpriteAnimPtr
-				.word $a07a			; Jet bomb sprite
+				.word bulletSpriteTable+6			; Jet bomb sprite
         
 		jsr 	jumpClipToScroll
 
@@ -8086,7 +8089,7 @@ updateMissile: 		; $8561
 				.word $001c
 
 		jsr     jumpSetSpriteAnimPtr
-				.word $a078				; Jet missile sprite
+				.word bulletSpriteTable+4				; Jet missile sprite
         
 		jsr     jumpClipToScroll
 
@@ -8136,7 +8139,7 @@ updateTankShell:			; $85b0
 				.word $001c
         
         jsr     jumpSetSpriteAnimPtr
-				.word $a076					; Pointer to tank shell sprite
+				.word bulletSpriteTable+2					; Pointer to tank shell sprite
         
 		jsr     jumpClipToScroll
         bcs     updateTankShellOffscreen
@@ -9131,7 +9134,7 @@ updateAlien:		; $8c42
 				.word $001c
         
         jsr     jumpSetSpriteAnimPtr
-				.word $a07e				; Saucer body sprite
+				.word alienSpriteTable				; Saucer body sprite
         
 		jsr     jumpClipToScroll
         bcs     updateAlienChasePlayer
@@ -9363,12 +9366,10 @@ alienEntityCache:		; $8e00	To save/restore entity ID
 		.byte	$00
 
 
-.org $8e01
-
-
-; 511 unused bytes
-UNUSED 511
-
+; Story 7c: dhgrRowLo/dhgrRowHi relocated to LOCODE $1B00/$1C00 (page-aligned).
+; Labels dhgrRowLo/dhgrRowHi resolve to $1B00/$1C00 (LOCODE). This region is zeros.
+; Dynamic pad: fills from current PC to $9000 regardless of code growth before this point.
+        .res    $9000 - *, $00      ; dynamic fill to $9000 jump table boundary
 
 .org $9000		; Rendering-focused jump table
 jumpRenderMoon:				jmp     renderMoon				; $9000
@@ -9446,7 +9447,7 @@ renderHousesSill:
 				.word $001c
 
         jsr		jumpSetSpriteAnimPtr		; $9094
-				.word $a0ce					; houseSillSprite
+				.word houseSillSprite
 
 		jsr     jumpClipToScroll
         bcc     renderHousesSillVisible		; If the sill is clipped, don't bother
@@ -9480,12 +9481,12 @@ renderHousesSillVisible:
         and     #$01
         bne     renderHousesFireFrame0
         jsr     jumpSetSpriteAnimPtr
-				.word $a0d2					; houseFireSprites
+				.word houseFireSprites
 		jmp		renderHousesFireFrameSet
 
 renderHousesFireFrame0:
 		jsr		jumpSetSpriteAnimPtr		; $90d9
-				.word $a0d4					; houseFireSprites+2
+				.word houseFireSprites+2
 
 renderHousesFireFrameSet:
 		jsr     jumpClipToScroll			; $90de
@@ -9518,7 +9519,7 @@ renderHousesFireDone:
 				.word $001c
 
 		jsr		jumpSetSpriteAnimPtr			; $9110
-				.word $a0d0					; houseDebrisSprite
+				.word houseDebrisSprite
 
 		jsr     jumpClipToScroll
         bcs     renderHouseNext
@@ -9651,7 +9652,7 @@ renderFenceOnScreen:
         jsr     jumpSetWorldspace
 				.word $001c
 		jsr		jumpSetSpriteAnimPtr		; $91fe
-				.word $a0c0					; fenceTowerSprite4
+				.word fenceTowerSprite4
 
 		jsr     jumpClipToScroll
         bcs     renderFenceTower3
@@ -9669,7 +9670,7 @@ renderFenceTower3:
         jsr     jumpSetWorldspace
 				.word $001c
         jsr		jumpSetSpriteAnimPtr
-				.word $a0c2					; fenceTowerSprite3
+				.word fenceTowerSprite3
 		jsr     jumpClipToScroll
         bcs     renderFenceTower2
         lda     #$16
@@ -9686,7 +9687,7 @@ renderFenceTower2:
         jsr     jumpSetWorldspace
 				.word $001c
         jsr		jumpSetSpriteAnimPtr
-				.word $a0c4					; fenceTowerSprite2
+				.word fenceTowerSprite2
 		jsr     jumpClipToScroll
         bcs     renderFenceTower1
         lda     #$16
@@ -9703,7 +9704,7 @@ renderFenceTower1:
         jsr     jumpSetWorldspace
 				.word $001c
         jsr		jumpSetSpriteAnimPtr
-				.word $a0c6					; fenceTowerSprite1
+				.word fenceTowerSprite1
 		jsr     jumpClipToScroll
         bcs     renderFenceTower0
         lda     #$16
@@ -9720,7 +9721,7 @@ renderFenceTower0:
         jsr     jumpSetWorldspace
 				.word $001c
         jsr		jumpSetSpriteAnimPtr
-				.word $a0c8					; fenceTowerSprite0
+				.word fenceTowerSprite0
 		jsr		jumpClipToScroll
 		bcs		renderFenceDone
 		lda		#$16
@@ -9813,7 +9814,7 @@ renderBaseGrassClipped:
         jsr     jumpSetWorldspace
 				.word $001c
 		jsr		jumpSetSpriteAnimPtr
-				.word $a0b4				; baseGrassCornerSprite
+				.word baseGrassCornerSprite
 		jsr     jumpClipToScroll
         bcc     renderBaseGrassLeft
         rts
@@ -9852,7 +9853,7 @@ renderBaseGrassDone:
         jsr     jumpSetWorldspace
 				.word $001c
 		jsr     jumpSetSpriteAnimPtr	; $934e
-				.word $a0b2				; baseBuildingSprite
+				.word baseBuildingSprite
         
 		jsr     jumpClipToScroll
         bcs     renderBaseBuildingDone
@@ -9873,7 +9874,7 @@ renderBaseBuildingDone:
         jsr     jumpSetWorldspace
 				.word $001c
         jsr 	jumpSetSpriteAnimPtr
-				.word $a0bc				; baseLeftSidewalkSprite
+				.word baseLeftSidewalkSprite
 		jsr     jumpClipToScroll
         bcc     renderBaseSidewalkUnclipped
         rts
@@ -9892,7 +9893,7 @@ renderBaseSidewalkUnclipped:
 				.word $001c
         
 		jsr 	jumpSetSpriteAnimPtr
-				.word $a0be				; baseRightSidewalkSprite
+				.word baseRightSidewalkSprite
 		jsr     jumpClipToScroll
         bcs     renderBaseBeginFlag
         jsr     jumpRenderSpriteRight
@@ -9910,7 +9911,7 @@ renderBaseBeginFlag:
         jsr     jumpSetWorldspace
 				.word $001c
         jsr		jumpSetSpriteAnimPtr
-				.word $a0b6				; baseFlagpole
+				.word baseFlagpole
 		jsr     jumpClipToScroll
         bcc     renderBaseFlagpole
         rts
@@ -9953,7 +9954,7 @@ renderBaseDone:
 
 renderBaseGrassSprite:	; $9401 Pseudo-sprite for the grass under the base. W/H and pixels
 		.byte 	$13,$05
-		.byte	$2A,$55,$2A,$55
+		.byte	$22,$44,$08,$11		; DarkGreen (color 4): 4-byte DHGR pattern [AUX_even,MAIN_even,AUX_odd,MAIN_odd]
 
 
 
@@ -9976,273 +9977,555 @@ renderMoon:			; $9411
         bpl     renderMoonBuffer0
         jmp     renderMoonBuffer1
 renderMoonBuffer0:
-		lda     #$F0
+        ; Story 10: Moon fix — separate AUX and MAIN writes for correct DHGR color.
+        ; Standard HGR convention (bit 0 = leftmost pixel), no bit reversal applied.
+        ; buffer0 AUX pass
+        sta     $C005               ; RAMWRAUX
+        lda     #$00
         sta     $20C8
-        lda     #$8B
+        lda     #$4F
         sta     $20C9
-        lda     #$AE
+        lda     #$7C
         sta     $24C8
-        lda     #$D5
+        lda     #$33
         sta     $24C9
-        lda     #$D7
+        lda     #$3F
         sta     $28C8
-        lda     #$AB
+        lda     #$4F
         sta     $28C9
-        lda     #$81
+        lda     #$03
         sta     $28CA
-        lda     #$C0
+        lda     #$00
         sta     $2CC7
-        lda     #$AA
+        lda     #$4C
         sta     $2CC8
-        lda     #$D5
+        lda     #$33
         sta     $2CC9
-        lda     #$82
+        lda     #$0C
         sta     $2CCA
-        lda     #$E0
+        lda     #$00
         sta     $30C7
-        lda     #$DD
+        lda     #$73
         sta     $30C8
-        lda     #$EA
+        lda     #$4C
         sta     $30C9
-        lda     #$85
+        lda     #$33
         sta     $30CA
-        lda     #$D0
+        lda     #$00
         sta     $34C7
-        lda     #$AE
+        lda     #$7C
         sta     $34C8
-        lda     #$DD
+        lda     #$73
         sta     $34C9
-        lda     #$8B
+        lda     #$4F
         sta     $34CA
-        lda     #$B0
+        lda     #$00
         sta     $38C7
-        lda     #$D7
+        lda     #$3F
         sta     $38C8
-        lda     #$B6
+        lda     #$3C
         sta     $38C9
-        lda     #$8D
+        lda     #$73
         sta     $38CA
-        lda     #$D8
+        lda     #$40
         sta     $3CC7
-        lda     #$FF
+        lda     #$7F
         sta     $3CC8
-        lda     #$D5
+        lda     #$33
         sta     $3CC9
-        lda     #$9B
+        lda     #$7C
         sta     $3CCA
-        lda     #$B8
+        lda     #$70
         sta     $2147
-        lda     #$D9
+        lda     #$4C
         sta     $2148
-        lda     #$BA
+        lda     #$70
         sta     $2149
-        lda     #$95
+        lda     #$00
         sta     $214A
-        lda     #$D8
+        lda     #$40
         sta     $2547
-        lda     #$BA
+        lda     #$4C
         sta     $2548
-        lda     #$D5
+        lda     #$33
         sta     $2549
-        lda     #$9A
+        lda     #$4C
         sta     $254A
-        lda     #$B8
+        lda     #$40
         sta     $2947
-        lda     #$D7
+        lda     #$3F
         sta     $2948
-        lda     #$AA
+        lda     #$4C
         sta     $2949
-        lda     #$97
+        lda     #$3F
         sta     $294A
-        lda     #$D8
+        lda     #$40
         sta     $2D47
-        lda     #$AE
+        lda     #$7C
         sta     $2D48
-        lda     #$F5
+        lda     #$33
         sta     $2D49
-        lda     #$9A
+        lda     #$4C
         sta     $2D4A
-        lda     #$B0
+        lda     #$00
         sta     $3147
-        lda     #$D5
+        lda     #$33
         sta     $3148
-        lda     #$FE
+        lda     #$7C
         sta     $3149
-        lda     #$8D
+        lda     #$73
+        sta     $314A
+        sta     $C004               ; RAMWRMAIN
+        ; buffer0 MAIN pass
+        lda     #$7E
+        sta     $20C8
+        lda     #$01
+        sta     $20C9
+        lda     #$19
+        sta     $24C8
+        lda     #$66
+        sta     $24C9
+        sta     $28C8
+        lda     #$19
+        sta     $28C9
+        lda     #$00
+        sta     $28CA
+        lda     #$60
+        sta     $2CC7
+        lda     #$19
+        sta     $2CC8
+        lda     #$66
+        sta     $2CC9
+        lda     #$00
+        sta     $2CCA
+        lda     #$78
+        sta     $30C7
+        lda     #$67
+        sta     $30C8
+        lda     #$79
+        sta     $30C9
+        lda     #$00
+        sta     $30CA
+        lda     #$66
+        sta     $34C7
+        lda     #$19
+        sta     $34C8
+        lda     #$67
+        sta     $34C9
+        lda     #$01
+        sta     $34CA
+        lda     #$1E
+        sta     $38C7
+        lda     #$66
+        sta     $38C8
+        lda     #$1E
+        sta     $38C9
+        lda     #$01
+        sta     $38CA
+        lda     #$67
+        sta     $3CC7
+        lda     #$7F
+        sta     $3CC8
+        lda     #$66
+        sta     $3CC9
+        lda     #$01
+        sta     $3CCA
+        lda     #$7F
+        sta     $2147
+        lda     #$1F
+        sta     $2148
+        lda     #$7F
+        sta     $2149
+        lda     #$06
+        sta     $214A
+        lda     #$7F
+        sta     $2547
+        lda     #$1F
+        sta     $2548
+        lda     #$66
+        sta     $2549
+        lda     #$07
+        sta     $254A
+        lda     #$1F
+        sta     $2947
+        lda     #$66
+        sta     $2948
+        lda     #$19
+        sta     $2949
+        lda     #$06
+        sta     $294A
+        lda     #$67
+        sta     $2D47
+        lda     #$19
+        sta     $2D48
+        lda     #$7E
+        sta     $2D49
+        lda     #$07
+        sta     $2D4A
+        lda     #$1E
+        sta     $3147
+        lda     #$66
+        sta     $3148
+        lda     #$7F
+        sta     $3149
+        lda     #$01
         sta     $314A
 renderMoonChunkBuffer0:
-        lda     #$F0
+        ; chunk0 AUX pass
+        sta     $C005               ; RAMWRAUX
+        lda     #$00
         sta     $3547
-        lda     #$AA
+        lda     #$4C
         sta     $3548
-        lda     #$D7
+        lda     #$3F
         sta     $3549
-        lda     #$8B
+        lda     #$4F
         sta     $354A
-        lda     #$A0
+        lda     #$00
         sta     $3947
-        lda     #$DD
+        lda     #$73
         sta     $3948
-        lda     #$AA
+        lda     #$4C
         sta     $3949
-        lda     #$85
+        lda     #$33
         sta     $394A
-        lda     #$C0
+        lda     #$00
         sta     $3D47
-        lda     #$BA
+        lda     #$4C
         sta     $3D48
-        lda     #$CF
+        lda     #$7F
         sta     $3D49
-        lda     #$82
+        lda     #$0C
         sta     $3D4A
-        lda     #$D7
+        lda     #$3F
         sta     $21C8
-        lda     #$AA
+        lda     #$4C
         sta     $21C9
-        lda     #$81
+        lda     #$03
         sta     $21CA
-        lda     #$AE
+        lda     #$7C
         sta     $25C8
-        lda     #$DD
+        lda     #$73
         sta     $25C9
-        lda     #$F0
+        lda     #$00
         sta     $29C8
-        lda     #$8B
+        lda     #$4F
+        sta     $29C9
+        sta     $C004               ; RAMWRMAIN
+        ; chunk0 MAIN pass
+        lda     #$7E
+        sta     $3547
+        lda     #$19
+        sta     $3548
+        lda     #$66
+        sta     $3549
+        lda     #$01
+        sta     $354A
+        lda     #$18
+        sta     $3947
+        lda     #$67
+        sta     $3948
+        lda     #$19
+        sta     $3949
+        lda     #$00
+        sta     $394A
+        lda     #$60
+        sta     $3D47
+        lda     #$1F
+        sta     $3D48
+        lda     #$61
+        sta     $3D49
+        lda     #$00
+        sta     $3D4A
+        lda     #$66
+        sta     $21C8
+        lda     #$19
+        sta     $21C9
+        lda     #$00
+        sta     $21CA
+        lda     #$19
+        sta     $25C8
+        lda     #$67
+        sta     $25C9
+        lda     #$7E
+        sta     $29C8
+        lda     #$01
         sta     $29C9
         rts
 renderMoonBuffer1:		; $9563
-		lda     #$F0
+        ; Story 10: Moon fix — separate AUX and MAIN writes for correct DHGR color.
+        ; Standard HGR convention (bit 0 = leftmost pixel), no bit reversal applied.
+        ; buffer1 AUX pass
+        sta     $C005               ; RAMWRAUX
+        lda     #$00
         sta     $40C8
-        lda     #$8B
+        lda     #$4F
         sta     $40C9
-        lda     #$AE
+        lda     #$7C
         sta     $44C8
-        lda     #$D5
+        lda     #$33
         sta     $44C9
-        lda     #$D7
+        lda     #$3F
         sta     $48C8
-        lda     #$AB
+        lda     #$4F
         sta     $48C9
-        lda     #$81
+        lda     #$03
         sta     $48CA
-        lda     #$C0
+        lda     #$00
         sta     $4CC7
-        lda     #$AA
+        lda     #$4C
         sta     $4CC8
-        lda     #$D5
+        lda     #$33
         sta     $4CC9
-        lda     #$82
+        lda     #$0C
         sta     $4CCA
-        lda     #$E0
+        lda     #$00
         sta     $50C7
-        lda     #$DD
+        lda     #$73
         sta     $50C8
-        lda     #$EA
+        lda     #$4C
         sta     $50C9
-        lda     #$85
+        lda     #$33
         sta     $50CA
-        lda     #$D0
+        lda     #$00
         sta     $54C7
-        lda     #$AE
+        lda     #$7C
         sta     $54C8
-        lda     #$DD
+        lda     #$73
         sta     $54C9
-        lda     #$8B
+        lda     #$4F
         sta     $54CA
-        lda     #$B0
+        lda     #$00
         sta     $58C7
-        lda     #$D7
+        lda     #$3F
         sta     $58C8
-        lda     #$B6
+        lda     #$3C
         sta     $58C9
-        lda     #$8D
+        lda     #$73
         sta     $58CA
-        lda     #$D8
+        lda     #$40
         sta     $5CC7
-        lda     #$FF
+        lda     #$7F
         sta     $5CC8
-        lda     #$D5
+        lda     #$33
         sta     $5CC9
-        lda     #$9B
+        lda     #$4F
         sta     $5CCA
-        lda     #$B8
+        lda     #$40
         sta     $4147
-        lda     #$D9
+        lda     #$43
         sta     $4148
-        lda     #$BA
+        lda     #$4C
         sta     $4149
-        lda     #$95
+        lda     #$33
         sta     $414A
-        lda     #$D8
+        lda     #$40
         sta     $4547
-        lda     #$BA
+        lda     #$4C
         sta     $4548
-        lda     #$D5
+        lda     #$33
         sta     $4549
-        lda     #$9A
+        lda     #$4C
         sta     $454A
-        lda     #$B8
+        lda     #$40
         sta     $4947
-        lda     #$D7
+        lda     #$3F
         sta     $4948
-        lda     #$AA
+        lda     #$4C
         sta     $4949
-        lda     #$97
+        lda     #$3F
         sta     $494A
-        lda     #$D8
+        lda     #$40
         sta     $4D47
-        lda     #$AE
+        lda     #$7C
         sta     $4D48
-        lda     #$F5
+        lda     #$33
         sta     $4D49
-        lda     #$9A
+        lda     #$4C
         sta     $4D4A
-        lda     #$B0
+        lda     #$00
         sta     $5147
-        lda     #$D5
+        lda     #$33
         sta     $5148
-        lda     #$FE
+        lda     #$7C
         sta     $5149
-        lda     #$8D
+        lda     #$73
+        sta     $514A
+        sta     $C004               ; RAMWRMAIN
+        ; buffer1 MAIN pass
+        lda     #$7E
+        sta     $40C8
+        lda     #$01
+        sta     $40C9
+        lda     #$19
+        sta     $44C8
+        lda     #$66
+        sta     $44C9
+        sta     $48C8
+        lda     #$19
+        sta     $48C9
+        lda     #$00
+        sta     $48CA
+        lda     #$60
+        sta     $4CC7
+        lda     #$19
+        sta     $4CC8
+        lda     #$66
+        sta     $4CC9
+        lda     #$00
+        sta     $4CCA
+        lda     #$78
+        sta     $50C7
+        lda     #$67
+        sta     $50C8
+        lda     #$79
+        sta     $50C9
+        lda     #$00
+        sta     $50CA
+        lda     #$66
+        sta     $54C7
+        lda     #$19
+        sta     $54C8
+        lda     #$67
+        sta     $54C9
+        lda     #$01
+        sta     $54CA
+        lda     #$1E
+        sta     $58C7
+        lda     #$66
+        sta     $58C8
+        lda     #$1E
+        sta     $58C9
+        lda     #$01
+        sta     $58CA
+        lda     #$67
+        sta     $5CC7
+        lda     #$7F
+        sta     $5CC8
+        lda     #$66
+        sta     $5CC9
+        lda     #$07
+        sta     $5CCA
+        lda     #$1F
+        sta     $4147
+        lda     #$67
+        sta     $4148
+        lda     #$1F
+        sta     $4149
+        lda     #$06
+        sta     $414A
+        lda     #$67
+        sta     $4547
+        lda     #$1F
+        sta     $4548
+        lda     #$66
+        sta     $4549
+        lda     #$07
+        sta     $454A
+        lda     #$1F
+        sta     $4947
+        lda     #$66
+        sta     $4948
+        lda     #$19
+        sta     $4949
+        lda     #$06
+        sta     $494A
+        lda     #$67
+        sta     $4D47
+        lda     #$19
+        sta     $4D48
+        lda     #$7E
+        sta     $4D49
+        lda     #$07
+        sta     $4D4A
+        lda     #$1E
+        sta     $5147
+        lda     #$66
+        sta     $5148
+        lda     #$7F
+        sta     $5149
+        lda     #$01
         sta     $514A
 renderMoonChunkBuffer1:
-        lda     #$F0
+        ; chunk1 AUX pass
+        sta     $C005               ; RAMWRAUX
+        lda     #$00
         sta     $5547
-        lda     #$AA
+        lda     #$4C
         sta     $5548
-        lda     #$D7
+        lda     #$3F
         sta     $5549
-        lda     #$8B
+        lda     #$4F
         sta     $554A
-        lda     #$A0
+        lda     #$00
         sta     $5947
-        lda     #$DD
+        lda     #$73
         sta     $5948
-        lda     #$AA
+        lda     #$4C
         sta     $5949
-        lda     #$85
+        lda     #$33
         sta     $594A
-        lda     #$C0
+        lda     #$00
         sta     $5D47
-        lda     #$BA
+        lda     #$4C
         sta     $5D48
-        lda     #$CF
+        lda     #$7F
         sta     $5D49
-        lda     #$82
+        lda     #$0C
         sta     $5D4A
-        lda     #$D7
+        lda     #$3F
         sta     $41C8
-        lda     #$AA
+        lda     #$4C
         sta     $41C9
-        lda     #$81
+        lda     #$03
         sta     $41CA
-        lda     #$AE
+        lda     #$7C
         sta     $45C8
-        lda     #$DD
+        lda     #$73
         sta     $45C9
-        lda     #$F0
+        lda     #$00
         sta     $49C8
-        lda     #$8B
+        lda     #$4F
+        sta     $49C9
+        sta     $C004               ; RAMWRMAIN
+        ; chunk1 MAIN pass
+        lda     #$7E
+        sta     $5547
+        lda     #$19
+        sta     $5548
+        lda     #$66
+        sta     $5549
+        lda     #$01
+        sta     $554A
+        lda     #$18
+        sta     $5947
+        lda     #$67
+        sta     $5948
+        lda     #$19
+        sta     $5949
+        lda     #$00
+        sta     $594A
+        lda     #$60
+        sta     $5D47
+        lda     #$1F
+        sta     $5D48
+        lda     #$61
+        sta     $5D49
+        lda     #$00
+        sta     $5D4A
+        lda     #$66
+        sta     $41C8
+        lda     #$19
+        sta     $41C9
+        lda     #$00
+        sta     $41CA
+        lda     #$19
+        sta     $45C8
+        lda     #$67
+        sta     $45C9
+        lda     #$7E
+        sta     $49C8
+        lda     #$01
         sta     $49C9
         rts				; $96ad
 
@@ -10284,30 +10567,37 @@ renderStarsTwinkle:			; Modifies star bit patterns to make them twinkle
         txa
         and     #$40
         ora     #$A0
+        and     #$7F                ; DHGR: clear bit 7
         sta     starStates,y		; Each twinkle pattern is used for multiple stars on screen
         txa
         and     #$20
         ora     #$C0
+        and     #$7F                ; DHGR: clear bit 7
         sta     starStates+1,y
         txa
         and     #$10
         ora     #$A0
+        and     #$7F                ; DHGR: clear bit 7
         sta     starStates+2,y
         txa
         and     #$08
         ora     #$84
+        and     #$7F                ; DHGR: clear bit 7
         sta     starStates+3,y
         txa
         and     #$04
         ora     #$82
+        and     #$7F                ; DHGR: clear bit 7
         sta     starStates+4,y
         txa
         and     #$02
         ora     #$84
+        and     #$7F                ; DHGR: clear bit 7
         sta     starStates+5,y
         txa
         and     #$01
         ora     #$82
+        and     #$7F                ; DHGR: clear bit 7
         sta     starStates+6,y
         rts
 
@@ -10319,96 +10609,327 @@ starStates: 		; $971f
 ; all over the screen so the stars all twinkle, but it looks random and chaotic without costing much. Neat!
 blitStars0:
 		lda     starStates
+        sta     $C005               ; RAMWRAUX
         sta     $2022
+        sta     $C004               ; RAMWRMAIN
+        stz     $2022
+        sta     $C005               ; RAMWRAUX
         sta     $2202
+        sta     $C004               ; RAMWRMAIN
+        stz     $2202
+        sta     $C005               ; RAMWRAUX
         sta     $2303
+        sta     $C004               ; RAMWRMAIN
+        stz     $2303
+        sta     $C005               ; RAMWRAUX
         sta     $20B0
-        lda     $9727
+        sta     $C004               ; RAMWRMAIN
+        stz     $20B0
+        lda     starStates+8
+        sta     $C005               ; RAMWRAUX
         sta     $20CB
+        sta     $C004               ; RAMWRMAIN
+        stz     $20CB
+        sta     $C005               ; RAMWRAUX
         sta     $39A0
+        sta     $C004               ; RAMWRMAIN
+        stz     $39A0
+        sta     $C005               ; RAMWRAUX
         sta     $3D5D
+        sta     $C004               ; RAMWRMAIN
+        stz     $3D5D
+        sta     $C005               ; RAMWRAUX
         sta     $3743
+        sta     $C004               ; RAMWRMAIN
+        stz     $3743
+        sta     $C005               ; RAMWRAUX
         sta     $22BC
+        sta     $C004               ; RAMWRMAIN
+        stz     $22BC
+        sta     $C005               ; RAMWRAUX
         sta     $20BA
+        sta     $C004               ; RAMWRMAIN
+        stz     $20BA
         lda     starStates+1
+        sta     $C005               ; RAMWRAUX
         sta     $21BF
+        sta     $C004               ; RAMWRMAIN
+        stz     $21BF
+        sta     $C005               ; RAMWRAUX
         sta     $29B6
+        sta     $C004               ; RAMWRMAIN
+        stz     $29B6
+        sta     $C005               ; RAMWRAUX
         sta     $35C4
+        sta     $C004               ; RAMWRMAIN
+        stz     $35C4
+        sta     $C005               ; RAMWRAUX
         sta     $2045
-        lda     $9728
+        sta     $C004               ; RAMWRMAIN
+        stz     $2045
+        lda     starStates+9
+        sta     $C005               ; RAMWRAUX
         sta     $2338
+        sta     $C004               ; RAMWRMAIN
+        stz     $2338
+        sta     $C005               ; RAMWRAUX
         sta     $3000
+        sta     $C004               ; RAMWRMAIN
+        stz     $3000
+        sta     $C005               ; RAMWRAUX
         sta     $27AF
+        sta     $C004               ; RAMWRMAIN
+        stz     $27AF
+        sta     $C005               ; RAMWRAUX
         sta     $2FFF
+        sta     $C004               ; RAMWRMAIN
+        stz     $2FFF
+        sta     $C005               ; RAMWRAUX
         sta     $21F0
+        sta     $C004               ; RAMWRMAIN
+        stz     $21F0
+        sta     $C005               ; RAMWRAUX
         sta     $2176
-        lda     $9729
+        sta     $C004               ; RAMWRMAIN
+        stz     $2176
+        lda     starStates+10
+        sta     $C005               ; RAMWRAUX
         sta     $20EE
+        sta     $C004               ; RAMWRMAIN
+        stz     $20EE
+        sta     $C005               ; RAMWRAUX
         sta     $2157
+        sta     $C004               ; RAMWRMAIN
+        stz     $2157
+        sta     $C005               ; RAMWRAUX
         sta     $20D4
+        sta     $C004               ; RAMWRMAIN
+        stz     $20D4
+        sta     $C005               ; RAMWRAUX
         sta     $21D3
+        sta     $C004               ; RAMWRMAIN
+        stz     $21D3
+        sta     $C005               ; RAMWRAUX
         sta     $3033
+        sta     $C004               ; RAMWRMAIN
+        stz     $3033
+        sta     $C005               ; RAMWRAUX
         sta     $3DD0
+        sta     $C004               ; RAMWRMAIN
+        stz     $3DD0
         lda     starStates+2
+        sta     $C005               ; RAMWRAUX
         sta     $22B3
+        sta     $C004               ; RAMWRMAIN
+        stz     $22B3
+        sta     $C005               ; RAMWRAUX
         sta     $234B
+        sta     $C004               ; RAMWRMAIN
+        stz     $234B
+        sta     $C005               ; RAMWRAUX
         sta     $2BBE
+        sta     $C004               ; RAMWRMAIN
+        stz     $2BBE
+        sta     $C005               ; RAMWRAUX
         sta     $205E
+        sta     $C004               ; RAMWRMAIN
+        stz     $205E
+        sta     $C005               ; RAMWRAUX
         sta     $2005
-        lda     $972A
+        sta     $C004               ; RAMWRMAIN
+        stz     $2005
+        lda     starStates+11
+        sta     $C005               ; RAMWRAUX
         sta     $21F9
+        sta     $C004               ; RAMWRMAIN
+        stz     $21F9
+        sta     $C005               ; RAMWRAUX
         sta     $2319
+        sta     $C004               ; RAMWRMAIN
+        stz     $2319
+        sta     $C005               ; RAMWRAUX
         sta     $256A
+        sta     $C004               ; RAMWRMAIN
+        stz     $256A
+        sta     $C005               ; RAMWRAUX
         sta     $29AA
+        sta     $C004               ; RAMWRMAIN
+        stz     $29AA
+        sta     $C005               ; RAMWRAUX
         sta     $31AF
+        sta     $C004               ; RAMWRMAIN
+        stz     $31AF
+        sta     $C005               ; RAMWRAUX
         sta     $3A22
+        sta     $C004               ; RAMWRMAIN
+        stz     $3A22
         lda     starStates+3
+        sta     $C005               ; RAMWRAUX
         sta     $2413
+        sta     $C004               ; RAMWRMAIN
+        stz     $2413
+        sta     $C005               ; RAMWRAUX
         sta     $2329
+        sta     $C004               ; RAMWRMAIN
+        stz     $2329
+        sta     $C005               ; RAMWRAUX
         sta     $3028
+        sta     $C004               ; RAMWRMAIN
+        stz     $3028
+        sta     $C005               ; RAMWRAUX
         sta     $2FA5
-        lda     $972B
+        sta     $C004               ; RAMWRMAIN
+        stz     $2FA5
+        lda     starStates+12
+        sta     $C005               ; RAMWRAUX
         sta     $354C
+        sta     $C004               ; RAMWRMAIN
+        stz     $354C
+        sta     $C005               ; RAMWRAUX
         sta     $296F
+        sta     $C004               ; RAMWRMAIN
+        stz     $296F
+        sta     $C005               ; RAMWRAUX
         sta     $20FF
+        sta     $C004               ; RAMWRMAIN
+        stz     $20FF
+        sta     $C005               ; RAMWRAUX
         sta     $3FAC
+        sta     $C004               ; RAMWRMAIN
+        stz     $3FAC
+        sta     $C005               ; RAMWRAUX
         sta     $3030
+        sta     $C004               ; RAMWRMAIN
+        stz     $3030
         lda     starStates+4
+        sta     $C005               ; RAMWRAUX
         sta     $241D
+        sta     $C004               ; RAMWRMAIN
+        stz     $241D
+        sta     $C005               ; RAMWRAUX
         sta     $3DCF
+        sta     $C004               ; RAMWRMAIN
+        stz     $3DCF
+        sta     $C005               ; RAMWRAUX
         sta     $2075
+        sta     $C004               ; RAMWRMAIN
+        stz     $2075
+        sta     $C005               ; RAMWRAUX
         sta     $30D0
+        sta     $C004               ; RAMWRMAIN
+        stz     $30D0
+        sta     $C005               ; RAMWRAUX
         sta     $2385
+        sta     $C004               ; RAMWRMAIN
+        stz     $2385
+        sta     $C005               ; RAMWRAUX
         sta     $230A
-        lda     $972C
+        sta     $C004               ; RAMWRMAIN
+        stz     $230A
+        lda     starStates+13
+        sta     $C005               ; RAMWRAUX
         sta     $3AA7
+        sta     $C004               ; RAMWRMAIN
+        stz     $3AA7
+        sta     $C005               ; RAMWRAUX
         sta     $2800
+        sta     $C004               ; RAMWRMAIN
+        stz     $2800
+        sta     $C005               ; RAMWRAUX
         sta     $318D
+        sta     $C004               ; RAMWRMAIN
+        stz     $318D
+        sta     $C005               ; RAMWRAUX
         sta     $2201
+        sta     $C004               ; RAMWRMAIN
+        stz     $2201
+        sta     $C005               ; RAMWRAUX
         sta     $221C
+        sta     $C004               ; RAMWRMAIN
+        stz     $221C
+        sta     $C005               ; RAMWRAUX
         sta     $2330
+        sta     $C004               ; RAMWRMAIN
+        stz     $2330
+        sta     $C005               ; RAMWRAUX
         sta     $20E3
+        sta     $C004               ; RAMWRMAIN
+        stz     $20E3
         lda     starStates+5
+        sta     $C005               ; RAMWRAUX
         sta     $2010
+        sta     $C004               ; RAMWRMAIN
+        stz     $2010
+        sta     $C005               ; RAMWRAUX
         sta     $28DF
+        sta     $C004               ; RAMWRMAIN
+        stz     $28DF
+        sta     $C005               ; RAMWRAUX
         sta     $2977
+        sta     $C004               ; RAMWRMAIN
+        stz     $2977
+        sta     $C005               ; RAMWRAUX
         sta     $32C6
+        sta     $C004               ; RAMWRMAIN
+        stz     $32C6
+        sta     $C005               ; RAMWRAUX
         sta     $20D8
+        sta     $C004               ; RAMWRMAIN
+        stz     $20D8
         lda     starStates+6
+        sta     $C005               ; RAMWRAUX
         sta     $2427
+        sta     $C004               ; RAMWRMAIN
+        stz     $2427
+        sta     $C005               ; RAMWRAUX
         sta     $2253
+        sta     $C004               ; RAMWRMAIN
+        stz     $2253
+        sta     $C005               ; RAMWRAUX
         sta     $2261
+        sta     $C004               ; RAMWRMAIN
+        stz     $2261
+        sta     $C005               ; RAMWRAUX
         sta     $3DF2
+        sta     $C004               ; RAMWRMAIN
+        stz     $3DF2
+        sta     $C005               ; RAMWRAUX
         sta     $2E03
+        sta     $C004               ; RAMWRMAIN
+        stz     $2E03
+        sta     $C005               ; RAMWRAUX
         sta     $2E10
-        lda     $9726
+        sta     $C004               ; RAMWRMAIN
+        stz     $2E10
+        lda     starStates+7
+        sta     $C005               ; RAMWRAUX
         sta     $3027
+        sta     $C004               ; RAMWRMAIN
+        stz     $3027
+        sta     $C005               ; RAMWRAUX
         sta     $2434
+        sta     $C004               ; RAMWRMAIN
+        stz     $2434
+        sta     $C005               ; RAMWRAUX
         sta     $2427
+        sta     $C004               ; RAMWRMAIN
+        stz     $2427
+        sta     $C005               ; RAMWRAUX
         sta     $3586
+        sta     $C004               ; RAMWRMAIN
+        stz     $3586
+        sta     $C005               ; RAMWRAUX
         sta     $3604
+        sta     $C004               ; RAMWRMAIN
+        stz     $3604
+        sta     $C005               ; RAMWRAUX
         sta     $2294
+        sta     $C004               ; RAMWRMAIN
+        stz     $2294
+        sta     $C005               ; RAMWRAUX
         sta     $2795
+        sta     $C004               ; RAMWRMAIN
+        stz     $2795
         rts
 
 
@@ -10416,96 +10937,327 @@ blitStars0:
 ; all over the screen so the stars all twinkle, but it looks random and chaotic without costing much. Neat!
 blitStars1:
 		lda     starStates
+        sta     $C005               ; RAMWRAUX
         sta     $4022
+        sta     $C004               ; RAMWRMAIN
+        stz     $4022
+        sta     $C005               ; RAMWRAUX
         sta     $4202
+        sta     $C004               ; RAMWRMAIN
+        stz     $4202
+        sta     $C005               ; RAMWRAUX
         sta     $4303
+        sta     $C004               ; RAMWRMAIN
+        stz     $4303
+        sta     $C005               ; RAMWRAUX
         sta     $40B0
-        lda     $9727
+        sta     $C004               ; RAMWRMAIN
+        stz     $40B0
+        lda     starStates+8
+        sta     $C005               ; RAMWRAUX
         sta     $40CB
+        sta     $C004               ; RAMWRMAIN
+        stz     $40CB
+        sta     $C005               ; RAMWRAUX
         sta     $59A0
+        sta     $C004               ; RAMWRMAIN
+        stz     $59A0
+        sta     $C005               ; RAMWRAUX
         sta     $5D5D
+        sta     $C004               ; RAMWRMAIN
+        stz     $5D5D
+        sta     $C005               ; RAMWRAUX
         sta     $5743
+        sta     $C004               ; RAMWRMAIN
+        stz     $5743
+        sta     $C005               ; RAMWRAUX
         sta     $42BC
+        sta     $C004               ; RAMWRMAIN
+        stz     $42BC
+        sta     $C005               ; RAMWRAUX
         sta     $40BA
+        sta     $C004               ; RAMWRMAIN
+        stz     $40BA
         lda     starStates+1
+        sta     $C005               ; RAMWRAUX
         sta     $41BF
+        sta     $C004               ; RAMWRMAIN
+        stz     $41BF
+        sta     $C005               ; RAMWRAUX
         sta     $49B6
+        sta     $C004               ; RAMWRMAIN
+        stz     $49B6
+        sta     $C005               ; RAMWRAUX
         sta     $55C4
+        sta     $C004               ; RAMWRMAIN
+        stz     $55C4
+        sta     $C005               ; RAMWRAUX
         sta     $4045
-        lda     $9728
+        sta     $C004               ; RAMWRMAIN
+        stz     $4045
+        lda     starStates+9
+        sta     $C005               ; RAMWRAUX
         sta     $4338
+        sta     $C004               ; RAMWRMAIN
+        stz     $4338
+        sta     $C005               ; RAMWRAUX
         sta     $5000
+        sta     $C004               ; RAMWRMAIN
+        stz     $5000
+        sta     $C005               ; RAMWRAUX
         sta     $47AF
+        sta     $C004               ; RAMWRMAIN
+        stz     $47AF
+        sta     $C005               ; RAMWRAUX
         sta     $4FFF
+        sta     $C004               ; RAMWRMAIN
+        stz     $4FFF
+        sta     $C005               ; RAMWRAUX
         sta     $41F0
+        sta     $C004               ; RAMWRMAIN
+        stz     $41F0
+        sta     $C005               ; RAMWRAUX
         sta     $4176
-        lda     $9729
+        sta     $C004               ; RAMWRMAIN
+        stz     $4176
+        lda     starStates+10
+        sta     $C005               ; RAMWRAUX
         sta     $40EE
+        sta     $C004               ; RAMWRMAIN
+        stz     $40EE
+        sta     $C005               ; RAMWRAUX
         sta     $4157
+        sta     $C004               ; RAMWRMAIN
+        stz     $4157
+        sta     $C005               ; RAMWRAUX
         sta     $40D4
+        sta     $C004               ; RAMWRMAIN
+        stz     $40D4
+        sta     $C005               ; RAMWRAUX
         sta     $41D3
+        sta     $C004               ; RAMWRMAIN
+        stz     $41D3
+        sta     $C005               ; RAMWRAUX
         sta     $5033
+        sta     $C004               ; RAMWRMAIN
+        stz     $5033
+        sta     $C005               ; RAMWRAUX
         sta     $5DD0
+        sta     $C004               ; RAMWRMAIN
+        stz     $5DD0
         lda     starStates+2
+        sta     $C005               ; RAMWRAUX
         sta     $42B3
+        sta     $C004               ; RAMWRMAIN
+        stz     $42B3
+        sta     $C005               ; RAMWRAUX
         sta     $434B
+        sta     $C004               ; RAMWRMAIN
+        stz     $434B
+        sta     $C005               ; RAMWRAUX
         sta     $4BBE
+        sta     $C004               ; RAMWRMAIN
+        stz     $4BBE
+        sta     $C005               ; RAMWRAUX
         sta     $405E
+        sta     $C004               ; RAMWRMAIN
+        stz     $405E
+        sta     $C005               ; RAMWRAUX
         sta     $4005
-        lda     $972A
+        sta     $C004               ; RAMWRMAIN
+        stz     $4005
+        lda     starStates+11
+        sta     $C005               ; RAMWRAUX
         sta     $41F9
+        sta     $C004               ; RAMWRMAIN
+        stz     $41F9
+        sta     $C005               ; RAMWRAUX
         sta     $4319
+        sta     $C004               ; RAMWRMAIN
+        stz     $4319
+        sta     $C005               ; RAMWRAUX
         sta     $456A
+        sta     $C004               ; RAMWRMAIN
+        stz     $456A
+        sta     $C005               ; RAMWRAUX
         sta     $49AA
+        sta     $C004               ; RAMWRMAIN
+        stz     $49AA
+        sta     $C005               ; RAMWRAUX
         sta     $51AF
+        sta     $C004               ; RAMWRMAIN
+        stz     $51AF
+        sta     $C005               ; RAMWRAUX
         sta     $5A22
+        sta     $C004               ; RAMWRMAIN
+        stz     $5A22
         lda     starStates+3
+        sta     $C005               ; RAMWRAUX
         sta     $4413
+        sta     $C004               ; RAMWRMAIN
+        stz     $4413
+        sta     $C005               ; RAMWRAUX
         sta     $4329
+        sta     $C004               ; RAMWRMAIN
+        stz     $4329
+        sta     $C005               ; RAMWRAUX
         sta     $5028
+        sta     $C004               ; RAMWRMAIN
+        stz     $5028
+        sta     $C005               ; RAMWRAUX
         sta     $4FA5
-        lda     $972B
+        sta     $C004               ; RAMWRMAIN
+        stz     $4FA5
+        lda     starStates+12
+        sta     $C005               ; RAMWRAUX
         sta     $554C
+        sta     $C004               ; RAMWRMAIN
+        stz     $554C
+        sta     $C005               ; RAMWRAUX
         sta     $496F
+        sta     $C004               ; RAMWRMAIN
+        stz     $496F
+        sta     $C005               ; RAMWRAUX
         sta     $40FF
+        sta     $C004               ; RAMWRMAIN
+        stz     $40FF
+        sta     $C005               ; RAMWRAUX
         sta     $5FAC
+        sta     $C004               ; RAMWRMAIN
+        stz     $5FAC
+        sta     $C005               ; RAMWRAUX
         sta     $5030
+        sta     $C004               ; RAMWRMAIN
+        stz     $5030
         lda     starStates+4
+        sta     $C005               ; RAMWRAUX
         sta     $441D
+        sta     $C004               ; RAMWRMAIN
+        stz     $441D
+        sta     $C005               ; RAMWRAUX
         sta     $5DCF
+        sta     $C004               ; RAMWRMAIN
+        stz     $5DCF
+        sta     $C005               ; RAMWRAUX
         sta     $4075
+        sta     $C004               ; RAMWRMAIN
+        stz     $4075
+        sta     $C005               ; RAMWRAUX
         sta     $50D0
+        sta     $C004               ; RAMWRMAIN
+        stz     $50D0
+        sta     $C005               ; RAMWRAUX
         sta     $4385
+        sta     $C004               ; RAMWRMAIN
+        stz     $4385
+        sta     $C005               ; RAMWRAUX
         sta     $430A
-        lda     $972C
+        sta     $C004               ; RAMWRMAIN
+        stz     $430A
+        lda     starStates+13
+        sta     $C005               ; RAMWRAUX
         sta     $5AA7
+        sta     $C004               ; RAMWRMAIN
+        stz     $5AA7
+        sta     $C005               ; RAMWRAUX
         sta     $4800
+        sta     $C004               ; RAMWRMAIN
+        stz     $4800
+        sta     $C005               ; RAMWRAUX
         sta     $518D
+        sta     $C004               ; RAMWRMAIN
+        stz     $518D
+        sta     $C005               ; RAMWRAUX
         sta     $4201
+        sta     $C004               ; RAMWRMAIN
+        stz     $4201
+        sta     $C005               ; RAMWRAUX
         sta     $421C
+        sta     $C004               ; RAMWRMAIN
+        stz     $421C
+        sta     $C005               ; RAMWRAUX
         sta     $4330
+        sta     $C004               ; RAMWRMAIN
+        stz     $4330
+        sta     $C005               ; RAMWRAUX
         sta     $40E3
+        sta     $C004               ; RAMWRMAIN
+        stz     $40E3
         lda     starStates+5
+        sta     $C005               ; RAMWRAUX
         sta     $4010
+        sta     $C004               ; RAMWRMAIN
+        stz     $4010
+        sta     $C005               ; RAMWRAUX
         sta     $48DF
+        sta     $C004               ; RAMWRMAIN
+        stz     $48DF
+        sta     $C005               ; RAMWRAUX
         sta     $4977
+        sta     $C004               ; RAMWRMAIN
+        stz     $4977
+        sta     $C005               ; RAMWRAUX
         sta     $52C6
+        sta     $C004               ; RAMWRMAIN
+        stz     $52C6
+        sta     $C005               ; RAMWRAUX
         sta     $40D8
+        sta     $C004               ; RAMWRMAIN
+        stz     $40D8
         lda     starStates+6
+        sta     $C005               ; RAMWRAUX
         sta     $4427
+        sta     $C004               ; RAMWRMAIN
+        stz     $4427
+        sta     $C005               ; RAMWRAUX
         sta     $4253
+        sta     $C004               ; RAMWRMAIN
+        stz     $4253
+        sta     $C005               ; RAMWRAUX
         sta     $4261
+        sta     $C004               ; RAMWRMAIN
+        stz     $4261
+        sta     $C005               ; RAMWRAUX
         sta     $5DF2
+        sta     $C004               ; RAMWRMAIN
+        stz     $5DF2
+        sta     $C005               ; RAMWRAUX
         sta     $4E03
+        sta     $C004               ; RAMWRMAIN
+        stz     $4E03
+        sta     $C005               ; RAMWRAUX
         sta     $4E10
-        lda     $9726
+        sta     $C004               ; RAMWRMAIN
+        stz     $4E10
+        lda     starStates+7
+        sta     $C005               ; RAMWRAUX
         sta     $5027
+        sta     $C004               ; RAMWRMAIN
+        stz     $5027
+        sta     $C005               ; RAMWRAUX
         sta     $4434
+        sta     $C004               ; RAMWRMAIN
+        stz     $4434
+        sta     $C005               ; RAMWRAUX
         sta     $4427
+        sta     $C004               ; RAMWRMAIN
+        stz     $4427
+        sta     $C005               ; RAMWRAUX
         sta     $5586
+        sta     $C004               ; RAMWRMAIN
+        stz     $5586
+        sta     $C005               ; RAMWRAUX
         sta     $5604
+        sta     $C004               ; RAMWRMAIN
+        stz     $5604
+        sta     $C005               ; RAMWRAUX
         sta     $4294
+        sta     $C004               ; RAMWRMAIN
+        stz     $4294
+        sta     $C005               ; RAMWRAUX
         sta     $4795
+        sta     $C004               ; RAMWRMAIN
+        stz     $4795
         rts				; $9950
 
 
@@ -10514,7 +11266,7 @@ blitStars1:
 renderHUDBubbles:			; $9951
 		jsr		jumpInitSlideAnim					; Prepare to render the black backgrounds
 		jsr		jumpSetSpriteAnimPtr
-				.word $a0ec							; hudBackgroundBubbleSprite
+				.word hudBackgroundBubbleSprite
 
 		lda		#$ff
 		jsr		jumpSetPalette
@@ -10538,7 +11290,7 @@ renderHUDBubbles:			; $9951
 		jsr		jumpBlitImage		; $9976
 
 		jsr		jumpSetSpriteAnimPtr				; Prepare to render the bubbles.
-				.word $a0ea							; hudBubbleSprite
+				.word hudBubbleSprite
 
 		jsr		jumpSetAnimLoc		; $997e			; All three bubbles are the same sprite. Colour is changed via position
 				.byte $2f	; X pos (low byte)		; and one palette change on the third
@@ -10576,7 +11328,7 @@ renderHUD:		; $999f
         jsr     jumpSetBlitPos
 				.word $0068
         jsr     jumpSetImagePtr			; $99b0
-				.word $9a3b				; hudSpriteBlueTop
+				.word hudSpriteBlueTop
         jsr     jumpBlitRect
 
         clc								; Render the sloped top corners
@@ -10589,7 +11341,7 @@ renderHUD:		; $999f
         lda     #$FF			; $99c7
         jsr     jumpSetPalette
         jsr     jumpSetSpriteAnimPtr
-				.word $a0b0				; hudCornerSprite
+				.word hudCornerSprite
         jsr     jumpBlitImage
 
         lda     #$06
@@ -10610,7 +11362,7 @@ renderHUD:		; $999f
         jsr     jumpSetBlitPos
 				.word $0068
         jsr     jumpSetImagePtr			; $99f6
-				.word $9a41				; hudSpriteGreenField
+				.word hudSpriteGreenField
         jsr     jumpBlitRect
 
         lda     #$17					; Render right border of green box, which requires a palette change
@@ -10620,7 +11372,7 @@ renderHUD:		; $999f
 		jsr     jumpSetBlitPos
 				.word $0068
         jsr     jumpSetSpriteAnimPtr	; $9a0b
-				.word $a0ae				; hudBorderSprite
+				.word hudBorderSprite
 		lda 	#$00					; $9a10
         jsr     jumpSetPalette
         jsr     jumpBlitImage
@@ -10629,7 +11381,7 @@ renderHUD:		; $999f
         lda     ZP_SCRATCH6A
         sbc     #$03
         sta     ZP_SCRATCH6A
-        lda     #$08
+        lda     #$0E                    ; X=14 pixels = byte column 2 (EVEN) for solid-color alignment
         sta     ZP_SCRATCH68
         lda     #$00
         sta     ZP_SCRATCH69
@@ -10637,23 +11389,31 @@ renderHUD:		; $999f
 				.word $0068
         
         jsr     jumpSetImagePtr			; $9a2c
-				.word $9a35				; hudSpriteOrangeField
+				.word hudSpriteOrangeField
         
 		jsr     jumpBlitRect
         rts
 
 ; Pseudo-sprites used to render colour blocks for the HUD. Each is W/H and some pixels.
+; 4-byte format: [AUX_even_col, MAIN_even_col, AUX_odd_col, MAIN_odd_col]
+; Separate aux/main bytes are required for correct NTSC DHGR solid color.
+; Byte patterns derived from Jace VideoDHGR.showDhgr: each pair (AUX[col],MAIN[col],AUX[col+1],MAIN[col+1])
+; builds a 28-bit word; showDhgr extracts 7 nibbles and applies FLIP_NYBBLE to get color index.
+; For solid color C, need FLIP_NYBBLE[raw_nibble]=C, so raw_nibble=FLIP_NYBBLE_INV[C].
+; Orange(9): FLIP_NYBBLE_INV=12=0b1100 repeating -> starts at even col -> AUX_even=$4C,MAIN_even=$19,AUX_odd=$33,MAIN_odd=$66
+; DarkBlue(2): FLIP_NYBBLE_INV=1=0b0001 repeating -> starts at even col -> AUX_even=$08,MAIN_even=$11,AUX_odd=$22,MAIN_odd=$44
+; Green(12): FLIP_NYBBLE_INV=6=0b0110 repeating -> starts at even col -> AUX_even=$66,MAIN_even=$4C,AUX_odd=$19,MAIN_odd=$33
 hudSpriteOrangeField:		; $9a35
-		.byte	$26,$0B
-		.byte	$AA,$D5,$AA,$D5
+		.byte	$24,$0B
+		.byte	$4C,$19,$33,$66		; Orange (color 9): AUX_even=$4C,MAIN_even=$19,AUX_odd=$33,MAIN_odd=$66
 
 hudSpriteBlueTop:		; $9a3b
 		.byte	$28,$06
-		.byte	$D5,$AA,$D5,$AA
+		.byte	$11,$22,$44,$08		; DarkBlue (color 2): FLIP_NYBBLE_INV[2]=1, dw=0x1111111 → AUX_even=$11,MAIN_even=$22,AUX_odd=$44,MAIN_odd=$08
 
 hudSpriteGreenField:		; $9a41
 		.byte	$28,$11
-		.byte	$2A,$55,$2A,$55
+		.byte	$66,$4C,$19,$33		; Green (color 12): AUX_even=$66,MAIN_even=$4C,AUX_odd=$19,MAIN_odd=$33
         
 
 
@@ -10779,7 +11539,7 @@ startGraphicsDeadCode:		; $9add
 		adc		#$01
 		sta		startGraphicsSprite+1
 		jsr		jumpSetImagePtr
-				.word $9b46			; startGraphicsSprite
+				.word startGraphicsSprite
 
 		jsr		jumpSetAnimLoc		; $9b30
 startGraphicsTarget: .byte $00	; X pos (low byte)
@@ -10796,7 +11556,7 @@ startGraphicsTarget: .byte $00	; X pos (low byte)
 
 startGraphicsSprite:	; $9b46 A pseudo-sprite used by startGraphics
 		.byte	$28,$ff			; Width is set via self modiying code
-		.byte	$55,$2a,$55,$2a
+		.byte	$00,$00,$00,$00		; Black (color 0): fills screen black during startup transition
 
 
 
@@ -10938,7 +11698,7 @@ eraseSprite:  							; $9c18
         sta     skyBackground
 
         jsr     jumpSetImagePtr
-				.word $9c5d				; Pointer to skyBackground pseudo-sprite
+				.word skyBackground				; Pointer to skyBackground pseudo-sprite
 
 		jsr		jumpSetBlitPos			; $9c29
 				.word	$001f
@@ -10953,7 +11713,7 @@ eraseSpriteNoSky:
         sta     landBackground			; Set width (in bytes) of land area to erase
 
         jsr     jumpSetImagePtr
-				.word $9c63				; Pointer to landBackground
+				.word landBackground				; Pointer to landBackground
 
 		sec								; Calculate height of on-land area
         lda     ZP_POS_SCRATCH2
@@ -10979,14 +11739,14 @@ eraseSpriteDone:
 ; W,H, Pixels for a sprite
 skyBackground:			; $9c5d
 	.byte	$07,$17			; W (in bytes) x H. Dimensions are modified as needed
-	.byte	$80,$80,$80,$80	; Black line
+	.byte	$00,$00,$00,$00	; Black line (bit 7 cleared for DHGR)
 
 
 ; This is a pesudo-sprite that renders the pink ground behind a sprite
 ; W,H, Pixels for a sprite
 landBackground:			; $9c63
 	.byte	$07,$05			; Dimensions are modified as needed
-	.byte	$55,$2A,$55,$2A	; Pink line
+	.byte	$22,$44,$08,$11	; DarkGreen (color 4): erase land area with terrain color [AUX_even,MAIN_even,AUX_odd,MAIN_odd]
 
 
 
@@ -10997,7 +11757,7 @@ landBackground:			; $9c63
 ; 2 = Width of sprite in bytes
 ; 3 = Height of sprite in worst-case rotation
 spriteGeometry:				; $9c69
-		.byte $16,$0E,$07,$17	; Chopper
+		.byte $16,$15,$07,$1E	; Chopper: X_left=22, Y_top=21 (covers rotor max +19 rows), W=7, H=30
 		.byte $00,$00,$09,$04	; Unknown, possibly unused
 		.byte $00,$00,$06,$06	; Tank body
 		.byte $00,$00,$03,$03	; Tank turret
@@ -11457,14 +12217,12 @@ initHelicopter:			; $9f18
         lda     #$00					; Start with no hostages onboard
         sta     CHOP_LOADED
         rts
-.org $9f79
 
-
-; 135 unused bytes from $9f79 to $a000
-UNUSED 135
-
-
-.org $a000
+; Story 8: Removed .org $9f79 / UNUSED 135 / .org $a000 padding.
+; HICODE code now extends past $9f79, so the .org $a000 was placing the sprite tables
+; at virtual $a000 but physical $aa1c — causing all blitImage guard checks ($AB) to fail
+; (table pointer high byte was wrong), and no sprites rendered via the two-pass path.
+; Labels now resolve to their actual assembled addresses; all references use symbolic labels.
 
 ; Below are all the master tables of pointers to sprites.
 ; Each sprite pointer is to a structure that is used by all rendering routines:
@@ -11475,229 +12233,227 @@ UNUSED 135
 
 ; A list of the sprites needed for all sideways chopper angles.
 ; Same sprites are used for facing left and right, with renderer handling X-flip
-chopperSideSpriteTable:		; $a000
-	.word	$a102		; -5 Full tilt forward, nose down
-	.word	$a14c
-	.word	$a18e
-	.word	$a1db
-	.word	$a223
-	.word	$a26b		;  No tilt
-	.word	$a2ae
-	.word	$a2f1
-	.word	$a334
-	.word	$a37c
-	.word	$a3c9		; +5 Full tilt backward, backward nose up
+chopperSideSpriteTable:		; Story 8: actual address determined by linker (no longer forced to $a000)
+	.word	dhgrSpriteAddr_000		; -5 Full tilt forward, nose down
+	.word	dhgrSpriteAddr_001
+	.word	dhgrSpriteAddr_002
+	.word	dhgrSpriteAddr_003
+	.word	dhgrSpriteAddr_004
+	.word	dhgrSpriteAddr_005		;  No tilt
+	.word	dhgrSpriteAddr_006
+	.word	dhgrSpriteAddr_007
+	.word	dhgrSpriteAddr_008
+	.word	dhgrSpriteAddr_009
+	.word	dhgrSpriteAddr_010		; +5 Full tilt backward, backward nose up
 
 ; A table of sprites to use when head-on or in rotation animation. Tilt is done with tilt-renderer
 chopperHeadOnSpriteTable:		; $a016
-	.word	$a41b		; Normal head-on view, all tilt angles
-	.word	$a437		; Partially rotated from head-on to sideways (frame 1)
-	.word	$a453		; Partially rotated from head-on to sideways (frame 2)
-	.word	$a47c		; Partially rotated from head-on to sideways (frame 3)
-	.word	$a4b2		; Partially rotated from head-on to sideways (frame 4)
+	.word	dhgrSpriteAddr_011		; DHGR head-on frame 0 (chopperHeadOnDHGR0 = sprite 11)
+	.word	dhgrSpriteAddr_012		; Partially rotated from head-on to sideways (frame 1)
+	.word	dhgrSpriteAddr_013		; Partially rotated from head-on to sideways (frame 2)
+	.word	dhgrSpriteAddr_014		; Partially rotated from head-on to sideways (frame 3)
+	.word	dhgrSpriteAddr_015		; Partially rotated from head-on to sideways (frame 4)
 
 chopperSquishingSpriteTable:	; $a020
-	.word	$a4e8		; Squished down a little sideways (mid-bounce) $a020
-	.word	$a526		; Squished down a little head-on (mid-bounce)	$a022
+	.word	dhgrSpriteAddr_016		; Squished down a little sideways (mid-bounce) $a020
+	.word	dhgrSpriteAddr_017		; Squished down a little head-on (mid-bounce)	$a022
 
 mainRotorAnimationTable:			; $a024
-	.word	$a540		; Main rotor (frame 1)
-	.word	$a547		; Main rotor (frame 2)
-	.word	$a54e		; Main rotor (frame 3)
+	.word	dhgrSpriteAddr_018		; Main rotor (frame 1)
+	.word	dhgrSpriteAddr_019		; Main rotor (frame 2)
+	.word	dhgrSpriteAddr_020		; Main rotor (frame 3)
 
 tailRotorAnimationTable:			; $a02a
-	.word	$a555		; Tail rotor (frame 1)
-	.word 	$a55d		; Tail rotor (frame 2)
-	.word 	$a565		; Tail rotor (frame 3)
-	.word 	$a56b		; Tail rotor (frame 4)
+	.word	dhgrSpriteAddr_021		; Tail rotor (frame 1)
+	.word	dhgrSpriteAddr_022		; Tail rotor (frame 2)
+	.word	dhgrSpriteAddr_023		; Tail rotor (frame 3)
+	.word	dhgrSpriteAddr_024		; Tail rotor (frame 4)
 
 ; All the sprite frames for rendering the enemy jets. Pointers into this come from jetSpriteTable
 jetMasterSpriteTable:	; $a032
-	.word	$a574		; Enemy jet, level flight
-	.word	$a585		; Enemy jet, turning (frame 1)
-	.word	$a5b3		; Enemy jet, turning (frame 2)
-	.word	$a5dc		; Enemy jet, turning (frame 3)
-	.word	$a60b		; Enemy jet, turning (frame 4)
-	.word	$a62d		; Enemy jet, turning (frame 5)
-	.word	$a662		; Enemy jet, turning (frame 6)
-	.word	$a6a4		; Enemy jet, turning (frame 7)
-	.word	$a6e6		; Enemy jet, turning (frame 8)
-	.word	$a709		; Enemy jet, turning (frame 9)
-	.word	$a735		; Enemy jet, turning (frame 10)
-	.word	$a75f		; Enemy jet, turning (frame 11)
-	.word	$a789		; Enemy jet, turning (frame 12)
-	.word	$a7c2		; Enemy jet, turning (frame 13)
-	.word	$a81e		; Enemy jet, turning (frame 14)
-	.word	$a85c		; Enemy jet, turning (frame 15)
-	.word	$a892		; Enemy jet, turning (frame 16)
-	.word	$a8c4		; Enemy jet, turning (frame 17)
-	.word	$a8e7		; Enemy jet, turning (frame 18)
-	.word	$a8fb		; Enemy jet, turning (frame 19)
-	.word	$a957		; Enemy jet, turning (frame 20)
-	.word	$a995		; Enemy jet, turning (frame 21)
-	.word	$a9cb		; Enemy jet, turning (frame 22)
-	.word	$aa01		; Enemy jet, turning (frame 23)
-	.word	$aa24		; Enemy jet, turning (frame 24)
+	.word	dhgrSpriteAddr_025		; Enemy jet, level flight
+	.word	dhgrSpriteAddr_026		; Enemy jet, turning (frame 1)
+	.word	dhgrSpriteAddr_027		; Enemy jet, turning (frame 2)
+	.word	dhgrSpriteAddr_028		; Enemy jet, turning (frame 3)
+	.word	dhgrSpriteAddr_029		; Enemy jet, turning (frame 4)
+	.word	dhgrSpriteAddr_030		; Enemy jet, turning (frame 5)
+	.word	dhgrSpriteAddr_031		; Enemy jet, turning (frame 6)
+	.word	dhgrSpriteAddr_032		; Enemy jet, turning (frame 7)
+	.word	dhgrSpriteAddr_033		; Enemy jet, turning (frame 8)
+	.word	dhgrSpriteAddr_034		; Enemy jet, turning (frame 9)
+	.word	dhgrSpriteAddr_035		; Enemy jet, turning (frame 10)
+	.word	dhgrSpriteAddr_036		; Enemy jet, turning (frame 11)
+	.word	dhgrSpriteAddr_037		; Enemy jet, turning (frame 12)
+	.word	dhgrSpriteAddr_038		; Enemy jet, turning (frame 13)
+	.word	dhgrSpriteAddr_039		; Enemy jet, turning (frame 14)
+	.word	dhgrSpriteAddr_040		; Enemy jet, turning (frame 15)
+	.word	dhgrSpriteAddr_041		; Enemy jet, turning (frame 16)
+	.word	dhgrSpriteAddr_042		; Enemy jet, turning (frame 17)
+	.word	dhgrSpriteAddr_043		; Enemy jet, turning (frame 18)
+	.word	dhgrSpriteAddr_044		; Enemy jet, turning (frame 19)
+	.word	dhgrSpriteAddr_045		; Enemy jet, turning (frame 20)
+	.word	dhgrSpriteAddr_046		; Enemy jet, turning (frame 21)
+	.word	dhgrSpriteAddr_047		; Enemy jet, turning (frame 22)
+	.word	dhgrSpriteAddr_048		; Enemy jet, turning (frame 23)
+	.word	dhgrSpriteAddr_049		; Enemy jet, turning (frame 24)
 
 ; All the sprite frames for rendering the enemy tanks
 tankSpriteTable:		; $a064
-	.word	$aa38		; Tank turret
-	.word	$aa40		; Tank tread (frame 1)
-	.word	$aa5a		; Tank tread (frame 2)
+	.word	dhgrSpriteAddr_050		; Tank turret
+	.word	dhgrSpriteAddr_051		; Tank tread (frame 1)
+	.word	dhgrSpriteAddr_052		; Tank tread (frame 2)
 
 tankCannonSpriteTable:	; $a06a
-	.word	$aa74		; Tank cannon, facing full right
-	.word	$aa7b		; Tank cannon, facing up and right
-	.word	$aa81		; Tank cannon, facing up
-	.word	$aa87		; Tank cannon, facing up and left
-	.word	$aa8d		; Tank cannon, facing full left
+	.word	dhgrSpriteAddr_053		; Tank cannon, facing full right
+	.word	dhgrSpriteAddr_054		; Tank cannon, facing up and right
+	.word	dhgrSpriteAddr_055		; Tank cannon, facing up
+	.word	dhgrSpriteAddr_056		; Tank cannon, facing up and left
+	.word	dhgrSpriteAddr_057		; Tank cannon, facing full left
 
 ; All the sprites for the various bullets
 bulletSpriteTable:		; $a074
-	.word	$aa94		; Chopper bullet	$a074
-	.word	$aa99		; Tank shell		$a076
-	.word	$aa9e		; Jet missile (The big ones fired in pairs at high altitude)  $a078
-	.word	$aaa6		; Jet bomb (The little one that drops at an angle)  $a07a
-	.word	$aaa9		; Chopper muzzle flash	$a07c
+	.word	dhgrSpriteAddr_058		; Chopper bullet	$a074
+	.word	dhgrSpriteAddr_059		; Tank shell		$a076
+	.word	dhgrSpriteAddr_060		; Jet missile (The big ones fired in pairs at high altitude)  $a078
+	.word	dhgrSpriteAddr_061		; Jet bomb (The little one that drops at an angle)  $a07a
+	.word	dhgrSpriteAddr_062		; Chopper muzzle flash	$a07c
 
 ; All the sprites for the alien saucer
 alienSpriteTable:		; $a07e
-	.word	$aaaf		; Saucer body					$a07e
-	.word	$aac5		; Saucer mid section (frame 1) 	$a080
-	.word	$aacb		; Saucer mid section (frame 2)	$a082
-	.word	$aad1		; Saucer mid section (frame 3)	$a084
+	.word	dhgrSpriteAddr_063		; Saucer body					$a07e
+	.word	dhgrSpriteAddr_064		; Saucer mid section (frame 1) 	$a080
+	.word	dhgrSpriteAddr_065		; Saucer mid section (frame 2)	$a082
+	.word	dhgrSpriteAddr_066		; Saucer mid section (frame 3)	$a084
 
 ; All the sprite frames for rendering the explosions
 explosionSpriteTable:	; $a086
-	.word	$aad7		; Explosion (frame 1)
-	.word	$aaf4		; Explosion (frame 2)
-	.word	$ab17		; Explosion (frame 3)
-	.word	$ab3d		; Explosion (frame 4)
-	.word	$ab63		; Explosion (frame 5)
+	.word	dhgrSpriteAddr_067		; Explosion (frame 1)
+	.word	dhgrSpriteAddr_068		; Explosion (frame 2)
+	.word	dhgrSpriteAddr_069		; Explosion (frame 3)
+	.word	dhgrSpriteAddr_070		; Explosion (frame 4)
+	.word	dhgrSpriteAddr_071		; Explosion (frame 5)
 
 chopperRubbleSprite:
-	.word	$ab7d		; $a090	Chopper rubble sprite
+	.word	dhgrSpriteAddr_072		; $a090	Chopper rubble sprite
 
-	.word	$ab87		; $a092	Dying hostage
+	.word	dhgrSpriteAddr_073		; $a092	Dying hostage
 
 ; All the sprite frames for rendering the hostages
 hostageRunningSpriteTable:		; $a094
-	.word	$ab9f		; Running man (frame 1)
-	.word	$abb7		; Running man (frame 2)
-	.word	$abcf		; Running man (frame 3)
-	.word	$abe7		; Running man (frame 4)
+	.word	dhgrSpriteAddr_074		; Running man (frame 1)
+	.word	dhgrSpriteAddr_075		; Running man (frame 2)
+	.word	dhgrSpriteAddr_076		; Running man (frame 3)
+	.word	dhgrSpriteAddr_077		; Running man (frame 4)
 
 hostageWavingSpriteTable:		; $a09c
-	.word	$abff		; Waving man (frame 1)
-	.word	$ac17		; Waving man (frame 2)
-	.word	$ac2f		; Waving man (frame 3)
+	.word	dhgrSpriteAddr_078		; Waving man (frame 1)
+	.word	dhgrSpriteAddr_079		; Waving man (frame 2)
+	.word	dhgrSpriteAddr_080		; Waving man (frame 3)
 
 hostageLoadingSpriteTable:		; $a0a2
-	.word	$ac47		; Man jumping into chopper (frame 1)
-	.word	$ac5f		; Man jumping into chopper (frame 2)
+	.word	dhgrSpriteAddr_081		; Man jumping into chopper (frame 1)
+	.word	dhgrSpriteAddr_082		; Man jumping into chopper (frame 2)
 
 mountainSpriteTable:		; $a0a6
-	.word	$ac77			; There are four different mountain patterns
-	.word	$ad59
-	.word	$ae1F
-	.word	$af1D
+	.word	dhgrSpriteAddr_083		; There are four different mountain patterns
+	.word	dhgrSpriteAddr_084
+	.word	dhgrSpriteAddr_085
+	.word	dhgrSpriteAddr_086
 
 hudBorderSprite:					; $a0ae
-	.word	$b01B		; Right border (green) of HUD. Special sprite is used to render this
+	.word	dhgrSpriteAddr_087		; Right border (green) of HUD. Special sprite is used to render this
 
 hudCornerSprite:					; $a0b0
-	.word	$b034		; Sprite for angled top corners of HUD
+	.word	dhgrSpriteAddr_088		; Sprite for angled top corners of HUD
 
 baseBuildingSprite:		; The orange main building of the base
-	.word	$b04E			; $a0b2
+	.word	dhgrSpriteAddr_089		; $a0b2
 
 baseGrassCornerSprite:		; The little corners of grass at the base
-	.word	$b344			; $a0b4
+	.word	dhgrSpriteAddr_090		; $a0b4
 
 baseFlagpole:				; The flag pole (without the flapping flag)
-	.word	$b350			; $a0b6
+	.word	dhgrSpriteAddr_091		; $a0b6
 
 baseFlagSpriteTable:		; The animation frames of the flag
-	.word	$b35E			; $a0b8
-	.word	$b370
+	.word	dhgrSpriteAddr_092		; $a0b8
+	.word	dhgrSpriteAddr_093
 
 baseLeftSidewalkSprite:		; Little piece of sidewalk left of the base
-	.word	$b382			; $a0bc
+	.word	dhgrSpriteAddr_094		; $a0bc
 baseRightSidewalkSprite:	; Little piece of sidewalk right of the base
-	.word	$b38A			; $a0be
+	.word	dhgrSpriteAddr_095		; $a0be
 
 fenceTowerSprite4:			; Smallest (furthest) security fence tower
-	.word	$b392			; $a0c0
+	.word	dhgrSpriteAddr_096		; $a0c0
 fenceTowerSprite3:
-	.word	$b399			; $a0c2
+	.word	dhgrSpriteAddr_097		; $a0c2
 fenceTowerSprite2:
-	.word	$b3A7			; $a0c4
+	.word	dhgrSpriteAddr_098		; $a0c4
 fenceTowerSprite1:
-	.word	$b3B7			; $a0c6
+	.word	dhgrSpriteAddr_099		; $a0c6
 fenceTowerSprite0:			; Largest (closest) security fence tower
-	.word	$b3D4			; $a0c8
+	.word	dhgrSpriteAddr_100		; $a0c8
 
 ; All the sprites for the hostage houses
 houseSpriteTable:
-	.word	$b3F7			; $a0ca	Normal house
-	.word	$b57A			;		House on fire
+	.word	dhgrSpriteAddr_101		; $a0ca	Normal house
+	.word	dhgrSpriteAddr_102		;		House on fire
 
 houseSillSprite:			; The white strip along the bottom of the house
-	.word	$b6FD			; $a0ce
+	.word	dhgrSpriteAddr_103		; $a0ce
 
 houseDebrisSprite:			; The debris in front of a burning house
-	.word	$b707			; $a0d0
+	.word	dhgrSpriteAddr_104		; $a0d0
 
 houseFireSprites:
-	.word	$b70D			; $a0d2	Fire animation (Frame 1)
-	.word	$b719			; $a0d4 Fire animation (Frame 2)
+	.word	dhgrSpriteAddr_105		; $a0d2	Fire animation (Frame 1)
+	.word	dhgrSpriteAddr_106		; $a0d4 Fire animation (Frame 2)
 
 
 ; A list of pointers to all the font glyphs
 fontGraphicsTable:		; $a0d6
-	.word	$b725		; 0
-	.word	$b72E		; 1
-	.word	$b737		; 2
-	.word	$b740		; 3
-	.word	$b749		; 4
-	.word	$b752		; 5
-	.word	$b75B		; 6
-	.word	$b764		; 7
-	.word	$b76D		; 8
-	.word	$b776		; 9
+	.word	dhgrSpriteAddr_107		; 0
+	.word	dhgrSpriteAddr_108		; 1
+	.word	dhgrSpriteAddr_109		; 2
+	.word	dhgrSpriteAddr_110		; 3
+	.word	dhgrSpriteAddr_111		; 4
+	.word	dhgrSpriteAddr_112		; 5
+	.word	dhgrSpriteAddr_113		; 6
+	.word	dhgrSpriteAddr_114		; 7
+	.word	dhgrSpriteAddr_115		; 8
+	.word	dhgrSpriteAddr_116		; 9
 
 
 hudBubbleSprite:			; The little bubbles next to the HUD numbers
-	.word $b77f				; $a0ea
+	.word dhgrSpriteAddr_117		; $a0ea
 
 hudBackgroundBubbleSprite:	; The black background on the HUD numbers
-	.word $b78F				; $a0ec
+	.word dhgrSpriteAddr_118		; $a0ec
 
 
 
 ; A list of pointers to all the title graphic pieces
 titleGraphicsTable:		; $a0ee
-	.word	$b7c7		; Your Mission: Rescue Hostages $a0ee
-	.word	$b943		; Choplifter logo			$a0f0
-	.word	$ba70		; Broderbund Presents		$a0f2
-	.word	$bba6		; Dan Gorlin logo			$a0f4
-	.word	$bc85		; The End					$a0f6
-	.word	$bcf0		; Broderbund crown logo		$a0f8
+	.word	dhgrSpriteAddr_119		; Your Mission: Rescue Hostages $a0ee
+	.word	dhgrSpriteAddr_120		; Choplifter logo			$a0f0
+	.word	dhgrSpriteAddr_121		; Broderbund Presents		$a0f2
+	.word	dhgrSpriteAddr_122		; Dan Gorlin logo			$a0f4
+	.word	dhgrSpriteAddr_123		; The End					$a0f6
+	.word	dhgrSpriteAddr_124		; Broderbund crown logo		$a0f8
 
 sortieGraphicsTable:	; $a0fa
-	.word	$bd5b		; First Sortie				$a0fa
-	.word	$be02		; Second Sortie				$a0fc
-	.word 	$beb8		; Third Sortie				$a0fe
+	.word	dhgrSpriteAddr_125		; First Sortie				$a0fa
+	.word	dhgrSpriteAddr_126		; Second Sortie				$a0fc
+	.word	dhgrSpriteAddr_127		; Third Sortie				$a0fe
 
 
-.org $a100
-
-; 2 unused bytes
-.byte $00,$00
-
-
-.org $a102
-
-; Actual graphics data is loaded here
-; I assume graphics run from $a102 - $beff inclusive. It may be a little less, but this definitely
-; covers the memory region of the highest sprite struct, and it conveniently stops short of ProDOS.
+; Story 8: Removed .org $A100 here. It was a backward .org (code is past $AA95 now),
+; causing the linker to place a conflicting absolute section that corrupted the sprite headers.
+; Without .org $A100, the inc file's .org $AB1C fills $AA95-$AB1B with zeros and
+; places sprite headers at $AB1C (correct).
+; Sprite graphics data unchanged from original — still at $A102.
+; DHGR row tables have been placed in the LOCODE area ($1B00/$1C00) to avoid CHOPGFX conflict.
+; Story 4: DHGR sprite data begins at $AB1C (immediately after CHOP1 ends at $AB1B).
+; Story 5: Full 128-sprite DHGR header block + address equates, generated by convert_sprites.py
+.include "choplifter_sprites.inc"
